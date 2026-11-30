@@ -16,7 +16,7 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 ## Requirements
 
 - An OrcaSlicer build with Python plugins (2.5 alpha or later).
-- A printer whose Moonraker publishes `lane_data` with a `spool_id` per lane, for example through AFC, zmod_afclite, FF_NFC, Happy Hare or HelixScreen.
+- A printer whose Moonraker publishes `lane_data` with a `spool_id` per lane, for example through AFC, zmod_afclite, [LaneTag USB](https://github.com/DIEHARDave/lanetag-nfc), [LaneTag](https://github.com/DIEHARDave/LaneTag), Happy Hare or HelixScreen.
 - Moonraker with a `[spoolman]` section. The plugin reaches Spoolman only through Moonraker's `/server/spoolman/proxy`.
 
 ## Install
@@ -113,12 +113,6 @@ The matching and naming logic are plain functions, tested without OrcaSlicer:
 
 ```sh
 python -m unittest discover -s tests
-```
-
-The logos are generated from [LaneTag's](https://github.com/DIEHARDave/LaneTag/tree/main/docs/logo) with `docs/logo/make_logo.py`, which needs fontTools and Poppins Bold (SIL OFL). It also writes the LaneTag tab icon. The logo shows Spoolman's and OrcaSlicer's own logos, kept in `docs/logo/third-party` (see its README). Paste the tab icon into `ICON_SVG` in the plugin, and Spoolman's logo, the Spoolman tab's icon, into `SPOOLMAN_SVG`; tests check that both match their files.
-
-```sh
-python docs/logo/make_logo.py ../LaneTag/docs/logo Poppins-Bold.ttf docs/logo
 ```
 
 ## License
