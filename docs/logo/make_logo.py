@@ -35,6 +35,8 @@ SLATE_D = "#243241"
 DARK_TEXT = "#eef2f6"
 ROSE = "#e0407b"       # OrcaSync's accent
 ROSE_D = "#a8285a"
+SPOOLMAN_ORANGE = "#dc7734"    # the fill of Spoolman's rounded square
+SPOOLMAN_ORANGE_D = "#a8551f"
 # LaneTag's orange -> rose
 ACCENT = {"#f28a1e": ROSE, "#c9650f": ROSE_D}
 TITLE = "<title>LaneTag OrcaSync (lanetag-orcasync)</title>"
@@ -128,15 +130,17 @@ def link(x0, y0, x1, y1):
             '<path d="%s" stroke="%s" stroke-width="5" stroke-linecap="round" fill="none"/>' % (d, INK, d, GREY))
 
 
-def node(cx, cy, r, glyph, gid):
-    return '<g id="%s">\n%s\n%s\n</g>' % (gid, disc(cx, cy, r, WHITE, GREY), glyph(cx, cy, r))
+def node(cx, cy, r, glyph, gid, fill=WHITE, shadow=GREY):
+    return '<g id="%s">\n%s\n%s\n</g>' % (gid, disc(cx, cy, r, fill, shadow), glyph(cx, cy, r))
 
 
 def hub(bx, by, br, nodes):
     """The sync badge with its links to Spoolman and OrcaSlicer; nodes: (cx, cy, r) for each."""
     (sx, sy, sr), (ox, oy, orr) = nodes
     o = ['<g id="sync-hub">', link(bx, by, sx, sy), link(bx, by, ox, oy),
-         node(sx, sy, sr, spoolman_logo, "spoolman-node"), node(ox, oy, orr, orca_logo, "orcaslicer-node"),
+         # Spoolman's disc in its own orange, so its square logo fills the circle
+         node(sx, sy, sr, spoolman_logo, "spoolman-node", SPOOLMAN_ORANGE, SPOOLMAN_ORANGE_D),
+         node(ox, oy, orr, orca_logo, "orcaslicer-node"),
          sync_badge(bx, by, br), "</g>"]
     return "\n".join(o)
 
