@@ -779,9 +779,13 @@ def plan_pull(filaments, candidates, effective_by_preset):
     """Spoolman -> Orca. One row per user or bundle preset that Spoolman has values for.
 
     effective_by_preset: {preset name: {Orca key: value as the preset has it now, inherited or own}}.
-    A row's "set" holds the settings whose Spoolman value differs from the preset's; a setting whose
-    filaments disagree is listed in "conflicts" and left alone. Empty Spoolman fields change nothing,
-    so this never removes a setting from a preset.
+    Only the orca_ extra fields count: Spoolman's own temperature, density and diameter come from its
+    filament database and differ by color, so they never change a preset.
+
+    A filament whose value equals the preset's is unchanged. When the preset's filaments hold exactly
+    one other value, that is an edit made in Spoolman (often on one filament only) and goes into "set";
+    several different new values go into "conflicts" and are left alone. Empty Spoolman fields change
+    nothing, so this never removes a setting from a preset.
     """
     values = {}  # preset name -> key -> {value repr: (value, [filament labels])}
     bases = {}
@@ -792,14 +796,8 @@ def plan_pull(filaments, candidates, effective_by_preset):
         bases[cand["name"]] = cand["base"]
         per_key = values.setdefault(cand["name"], {})
         extra = fil.get("extra") or {}
-        found = {key: setting_from_spoolman(kind, extra.get(SETTINGS_PREFIX + key))
-                 for key, kind in SETTING_KINDS.items()}
-        # Spoolman's own temperature, density and diameter are always filled, often from its filament
-        # database: they count only for a filament that holds synced settings (was published).
-        if any(value is not None for value in found.values()):
-            for key, (field, kind) in NATIVE_SETTINGS.items():
-                found[key] = setting_from_orca(kind, str(fil[field])) if fil.get(field) is not None else None
-        for key, value in found.items():
+        for key, kind in SETTING_KINDS.items():
+            value = setting_from_spoolman(kind, extra.get(SETTINGS_PREFIX + key))
             if value is not None:
                 per_key.setdefault(key, {}).setdefault(repr(value), (value, []))[1].append(filament_label(fil))
     rows = []
@@ -807,12 +805,12 @@ def plan_pull(filaments, candidates, effective_by_preset):
         effective = effective_by_preset[name]
         changes, conflicts = {}, {}
         for key, seen in per_key.items():
-            if len(seen) > 1:
-                conflicts[key] = {repr_: labels for repr_, (_v, labels) in seen.items()}
-                continue
-            value = next(iter(seen.values()))[0]
-            if not same_setting(ALL_SETTING_KINDS[key], value, effective.get(key)):
-                changes[key] = value
+            kind = ALL_SETTING_KINDS[key]
+            new = {repr_: entry for repr_, entry in seen.items() if not same_setting(kind, entry[0], effective.get(key))}
+            if len(new) == 1:
+                changes[key] = next(iter(new.values()))[0]
+            elif len(new) > 1:
+                conflicts[key] = {repr_: labels for repr_, (_v, labels) in new.items()}
         if changes or conflicts:
             rows.append({"preset": bases[name], "preset_name": name, "set": changes, "conflicts": conflicts})
     return sorted(rows, key=lambda r: r["preset"].casefold())
@@ -820,8 +818,9 @@ def plan_pull(filaments, candidates, effective_by_preset):
 
 def apply_to_preset_file(path, changes, info_path=None):
     """Write settings into a preset file (every extruder variant gets the value). For a user preset,
-    info_path is its .info file, whose updated_time is raised so OrcaSlicer's cloud sync keeps this
-    version and uploads it. OrcaSlicer reads the file at its next start."""
+    info_path is its .info file: it is marked "sync_info = update" so OrcaSlicer uploads this version
+    to its cloud. Its updated_time stays the cloud's: a time the cloud never had makes the upload fail
+    with a timestamp conflict. OrcaSlicer reads the file at its next start."""
     data = _read_json(path)
     if data is None:
         raise RuntimeError("Cannot read %s" % path)
@@ -832,7 +831,7 @@ def apply_to_preset_file(path, changes, info_path=None):
     if info_path and os.path.exists(info_path):
         with open(info_path, encoding="utf-8") as stream:
             info = stream.read()
-        info = re.sub(r"(?m)^updated_time = .*$", "updated_time = %d" % int(time.time()), info)
+        info = re.sub(r"(?m)^sync_info = .*$", "sync_info = update", info)
         with open(info_path, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(info)
 

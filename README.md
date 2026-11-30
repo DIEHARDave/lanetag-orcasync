@@ -86,7 +86,8 @@ Keeps your filament tuning in Spoolman next to the spools: temperatures (nozzle 
 - Each setting is a Spoolman extra field named `orca_<Orca setting>`, for example `orca_pressure_advance`. The plugin creates the fields the first time it writes to Spoolman.
 - Nozzle temperature, smooth-plate bed temperature, density and diameter use Spoolman's own fields.
 - **One value per filament.** Every Spoolman filament that matches a preset (the same matching as Sync slots) gets that preset's values.
-- **Only what a preset sets itself travels.** A setting the preset inherits unchanged from its parent stays empty in Spoolman, and an empty Spoolman field never changes a preset. Spoolman's own temperature, density and diameter go to a preset only from filaments that hold synced settings, so values from Spoolman's filament database never overwrite your tuning.
+- **Only what a preset sets itself travels.** A setting the preset inherits unchanged from its parent stays empty in Spoolman, and an empty Spoolman field never changes a preset. Spoolman's own temperature, density and diameter fields only go one way, Orca → Spoolman: they hold Spoolman's filament database values, which differ by color, so they never overwrite your tuning.
+- **An edit on one filament is enough.** For Spoolman → Orca, filaments that still hold the preset's value count as unchanged. If you change a value on one SUNLU PLA filament in Spoolman, that value goes into the SUNLU PLA preset. Only when filaments hold *different* new values is the setting listed as a disagreement and left alone.
 
 In the **LaneTag** tab:
 

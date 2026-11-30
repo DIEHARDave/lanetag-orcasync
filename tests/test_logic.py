@@ -415,8 +415,17 @@ class SettingsSyncTest(unittest.TestCase):
                 sunlu(3, "HS PLA+ 2.0 Pink", {}, settings_extruder_temp=200)]  # never published: ignored
         rows = osp.plan_pull(fils, SYNC_CANDIDATES, effective)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["set"], {"pressure_advance": 0.04, "nozzle_temperature": 215})
+        # Spoolman's own extruder temp (database values, by color) never changes a preset.
+        self.assertEqual(rows[0]["set"], {"pressure_advance": 0.04})
         self.assertEqual(sorted(rows[0]["conflicts"]), ["filament_flow_ratio"])
+
+    def test_pull_takes_an_edit_made_on_one_filament(self):
+        effective = {"Sunlu HS PLA+ 2.0": {"supertack_plate_temp": 35}}
+        fils = [sunlu(1, "HS PLA+ 2.0 Red", {"orca_supertack_plate_temp": "40"}),
+                sunlu(2, "HS PLA+ 2.0 Blue", {"orca_supertack_plate_temp": "35"}),
+                sunlu(3, "HS PLA+ 2.0 Grey", {"orca_supertack_plate_temp": "35"})]
+        rows = osp.plan_pull(fils, SYNC_CANDIDATES, effective)
+        self.assertEqual((rows[0]["set"], rows[0]["conflicts"]), ({"supertack_plate_temp": 40}, {}))
 
     def test_values_equal_to_the_parent_are_not_the_presets_own(self):
         import tempfile
@@ -433,7 +442,7 @@ class SettingsSyncTest(unittest.TestCase):
         fils = [sunlu(1, "HS PLA+ 2.0 Blue", {"orca_pressure_advance": "0.04"})]
         self.assertEqual(osp.plan_pull(fils, SYNC_CANDIDATES, effective), [])
 
-    def test_apply_writes_every_variant_and_raises_updated_time(self):
+    def test_apply_writes_every_variant_and_marks_it_for_upload(self):
         import tempfile
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "P.json")
@@ -449,7 +458,9 @@ class SettingsSyncTest(unittest.TestCase):
             self.assertEqual(data["pressure_advance"], ["0.04", "0.04"])
             self.assertEqual(data["filament_shrink"], ["99.5%", "99.5%"])
             with open(info, encoding="utf-8") as stream:
-                self.assertNotIn("updated_time = 1\n", stream.read())
+                text = stream.read()
+            self.assertIn("sync_info = update\n", text)
+            self.assertIn("updated_time = 1\n", text)  # the cloud's time stays: no timestamp conflict
 
 
 if __name__ == "__main__":
