@@ -219,6 +219,25 @@ class FilamentIdTest(unittest.TestCase):
         self.assertEqual(rows[3]["status"], "No matching preset")
         self.assertEqual((rows[4]["filament_id"], rows[4]["status"]), ("", 'Id "GFL99" is not an OrcaSlicer id'))
 
+    def test_generic_ids_are_flagged_not_ticked(self):
+        systems = {"Generic PLA @System": {"inherits": "", "filament_id": "OFDSrzZ8"},
+                   "Generic PLA @BBL X1C": {"inherits": "Generic PLA @System", "filament_id": ""},
+                   "JAYO PLA @System": {"inherits": "", "filament_id": "OFeUeunN"}}
+        others = {"Comgrow PLA": {"inherits": "Generic PLA @System", "filament_id": ""},
+                  "JAYO PLA": {"inherits": "JAYO PLA @System", "filament_id": ""}}
+        candidates = [cand("Comgrow PLA", osp.RANK_USER), cand("JAYO PLA", osp.RANK_USER)]
+        fils = [{"id": 1, "name": "Lime", "material": "PLA", "vendor": {"name": "Comgrow"}},
+                {"id": 2, "name": "Olive Green", "material": "PLA", "vendor": {"name": "JAYO"}},
+                {"id": 3, "name": "Red", "material": "PLA", "vendor": {"name": "Comgrow"},
+                 "extra": {"orca_filament_id": '"OFDSrzZ8"'}}]
+        self.assertEqual(osp.generic_filament_ids(systems), {"OFDSrzZ8": "Generic PLA"})
+        rows = {r["id"]: r for r in osp.plan_filament_ids(fils, candidates, systems, others)}
+        self.assertTrue(rows[1]["generic"])
+        self.assertTrue(rows[1]["status"].startswith("Generic PLA id"))
+        self.assertFalse(rows[2]["generic"])
+        self.assertEqual(rows[3]["status"], "Up to date")  # already written: nothing to flag
+        self.assertEqual([r["id"] for r in osp.ids_to_write(rows.values())], [2])
+
     def test_replace_only_what_orca_sync_put_there(self):
         systems = {"SUNLU PLA+ 2.0 @System": {"inherits": "", "filament_id": "OFHmPYRy"},
                    "SUNLU PLA+ @System": {"inherits": "", "filament_id": "OFMUWNkp"},

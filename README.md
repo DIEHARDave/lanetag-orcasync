@@ -88,6 +88,7 @@ The [lane status spec](https://github.com/prestonbrown/lane-status-spec) gives e
 - The id comes from the preset's built-in parent. Your own presets have no id of their own, and OrcaSlicer matches ids only against base presets. So the sync selects the parent, for example SUNLU PLA+ 2.0 for your "Sunlu HS PLA+ 2.0". Run **Sync slots** afterwards to put your preset in. A slot that already has your preset keeps it.
 - Matching uses the presets of the printer selected in OrcaSlicer. A filament can hold only one id, so if your presets on two printers inherit different parents, the id written suits the printer selected when you write.
 - Bambu `GF…` ids and numbers are never written, as the spec asks.
+- An id belongs to a built-in profile, so many presets share one: everything based on Generic PLA has Generic PLA's `OFDSrzZ8`. A Generic id says no more than the material, which OrcaSlicer's sync already falls back to, so those rows are left unticked. Tick one by hand to write it anyway.
 - The plugin reads the ids from OrcaSlicer's system profiles in `<data dir>/system`: the `.opc` vendor caches, or unpacked vendor folders.
 
 ## Development

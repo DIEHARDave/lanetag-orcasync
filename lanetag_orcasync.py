@@ -496,15 +496,36 @@ def usable_filament_id(value):
     return bool(value) and not value.isdigit() and not value.upper().startswith("GF")
 
 
+def generic_filament_ids(systems):
+    """{filament_id: "Generic PLA", ...} for the built-in Generic presets.
+
+    Such an id says no more than the material does: OrcaSlicer's own sync already falls back to
+    Generic <material> without it."""
+    generic = {}
+    for name in systems:
+        base = base_name(name)
+        if base.casefold().startswith("generic "):
+            filament_id = preset_filament_id(name, systems, {})
+            if filament_id:
+                # The shortest name is the family itself: "Generic PLA" over "Generic PLA @BBL X1C".
+                if filament_id not in generic or len(base) < len(generic[filament_id]):
+                    generic[filament_id] = base
+    return generic
+
+
 def plan_filament_ids(filaments, candidates, systems, others):
-    """One row per Spoolman filament: the preset it matches and the orca_filament_id that follows."""
+    """One row per Spoolman filament: the preset it matches and the orca_filament_id that follows.
+
+    A row whose id is a Generic preset's gets "generic": the page leaves it unticked, since writing
+    it adds nothing over the material."""
+    generic = generic_filament_ids(systems)
     rows = []
     for fil in filaments:
         vendor = ((fil.get("vendor") or {}).get("name") or "").strip()
         extra = fil.get("extra") or {}
         row = {"id": fil.get("id"), "name": " ".join(p for p in (vendor, fil.get("name") or "") if p),
                "preset": "", "filament_id": "", "current": decode_extra(extra.get("orca_filament_id")),
-               "status": ""}
+               "status": "", "generic": False}
         rows.append(row)
         named = decode_extra(extra.get("orca_preset"))
         cand = find_named_preset(named, candidates) if named else match_preset(
@@ -519,9 +540,19 @@ def plan_filament_ids(filaments, candidates, systems, others):
                 'Id "%s" is not an OrcaSlicer id' % filament_id
             continue
         row["filament_id"] = filament_id
-        row["status"] = "Up to date" if row["current"] == filament_id else \
-            "Will replace %s" % row["current"] if row["current"] else "Will set"
+        if row["current"] == filament_id:
+            row["status"] = "Up to date"
+        elif filament_id in generic:
+            row["generic"] = True
+            row["status"] = "%s id: adds nothing over the material, not ticked" % generic[filament_id]
+        else:
+            row["status"] = "Will replace %s" % row["current"] if row["current"] else "Will set"
     return sorted(rows, key=lambda r: r["name"].casefold())
+
+
+def ids_to_write(rows):
+    """Rows the page ticks: a vendor-specific id that differs from the one Spoolman has."""
+    return [r for r in rows if r["filament_id"] and r["filament_id"] != r["current"] and not r["generic"]]
 
 
 # Moonraker and Spoolman
@@ -859,8 +890,9 @@ in the printer preset. Run OrcaSlicer's own Sync first when the number of lanes 
 <h2>Filament ids for Spoolman</h2>
 <p class="note">Sets each Spoolman filament's orca_filament_id to the OrcaSlicer filament id of the preset it
 matches, so the printer's lane_data carries it and OrcaSlicer's own sync picks the right filament. Your own
-presets share their built-in parent's id, which the Sync above then replaces with yours. Matches use the
-presets of the printer selected now.</p>
+presets share their built-in parent's id, which the Sync above then replaces with yours. An id is that of a
+built-in profile, so many presets share one; a Generic one (Generic PLA, …) adds nothing over the material and
+is left unticked. Matches use the presets of the printer selected now.</p>
 <div class="row"><button id="scanIds">Find filament ids</button>
   <button id="writeIds" disabled>Write selected to Spoolman</button></div>
 <table id="idTable" hidden><thead><tr><th></th><th>Spoolman filament</th><th>Preset</th><th>Id</th><th>Result</th></tr></thead><tbody></tbody></table>
@@ -924,7 +956,7 @@ function renderIds(rows) {
   ids = rows;
   $('idTable').hidden = false;
   $('idTable').tBodies[0].innerHTML = rows.map(r => {
-    const changes = r.filament_id && r.filament_id !== r.current;
+    const changes = r.filament_id && r.filament_id !== r.current && !r.generic;
     return '<tr><td>' + (r.filament_id ? '<input type="checkbox"' + (changes ? ' checked' : '') + '>' : '') + '</td><td>' +
       esc(r.name || '#' + r.id) + '</td><td>' + esc(r.preset || '—') + '</td><td class="dim">' + esc(r.filament_id || '—') +
       '</td><td>' + esc(r.status) + '</td></tr>';
@@ -1575,8 +1607,10 @@ def run_command(worker, command, message, snap):
             return {"missing": [], "message": "Created %d preset(s): %s" % (len(created), ", ".join(created))}
         if command == "scan_ids":
             rows = scan_filament_ids(moonraker, snap)
-            todo = sum(bool(r["filament_id"]) and r["filament_id"] != r["current"] for r in rows)
-            return {"ids": rows, "message": "%d of %d filament(s) to update." % (todo, len(rows))}
+            todo = len(ids_to_write(rows))
+            generic = sum(r["generic"] for r in rows)
+            return {"ids": rows, "message": "%d of %d filament(s) to update; %d with a Generic id left unticked."
+                                            % (todo, len(rows), generic)}
         if command == "write_ids":
             written = write_filament_ids(moonraker, message.get("items") or [])
             rows = scan_filament_ids(moonraker, snap)
