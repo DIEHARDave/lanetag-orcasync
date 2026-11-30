@@ -215,3 +215,11 @@ open(os.path.join(OUT, "lanetag-orcasync-mark.svg"), "w", encoding="utf-8", newl
 icon = append(src_mark, sync_badge(292, 286, 100)).replace(
     'viewBox="0 0 400 400" width="400" height="400"', 'viewBox="64 40 338 338" width="64" height="64"')
 open(os.path.join(OUT, "lanetag-orcasync-icon.svg"), "w", encoding="utf-8", newline="\n").write(icon)
+
+# Store icon (Orca Cloud plugin card): the three things the plugin ties together, big enough to read
+# at card size. The spool sits smaller at the top; the sync badge below links Spoolman and OrcaSlicer.
+inner = src_mark[src_mark.index("<g transform=\"translate(36 0)\">"):src_mark.rindex("</svg>")]
+store = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="400" height="400">\n' + TITLE + "\n"
+         '<g transform="translate(78 -6) scale(0.62)">\n' + inner + "</g>\n"
+         + hub(200, 268, 66, [(82, 330, 62), (318, 330, 62)]) + "\n</svg>\n")
+open(os.path.join(OUT, "lanetag-orcasync-store-icon.svg"), "w", encoding="utf-8", newline="\n").write(store)
