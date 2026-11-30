@@ -1,0 +1,99 @@
+# Publishes LaneTag OrcaSync to Orca Cloud when a GitHub release v<version> is published
+# (version = "# version" in lanetag_orcasync.py), or by hand for an existing release tag
+# (Actions > Publish plugin to Orca Cloud > Run workflow).
+#
+# One-time setup (repo owner):
+#   1. Create the plugin in Orca Cloud with your account and allow this GitHub repository to
+#      publish releases for it. Orca Cloud checks GitHub's OIDC token: no secret is stored.
+#   2. GitHub: Settings > Secrets and variables > Actions > Variables: ORCACLOUD_PUBLISH = true
+#
+# The release text becomes the changelog OrcaSlicer shows, as plain text. The plugin
+# description is not part of a release: paste orcacloud/description.md on the plugin's page.
+
+name: Publish plugin to Orca Cloud
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish, for example v0.3.0
+        required: true
+
+permissions:
+  id-token: write   # GitHub OIDC token for Orca Cloud
+  contents: read
+
+jobs:
+  publish:
+    if: vars.ORCACLOUD_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check the tag
+        run: |
+          case "$TAG" in v[0-9]*) ;; *) echo "::error::'$TAG' is not a v<version> tag"; exit 1 ;; esac
+
+      # build.py comes from the default branch (a tag made before it existed has none); the
+      # plugin file comes from the tag, so exactly the released code is published.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Take the plugin from the tag
+        run: git show "refs/tags/$TAG:lanetag_orcasync.py" > lanetag_orcasync.py
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Check the version and build the plugin files
+        run: python build.py --tag "$TAG"
+
+      - name: Changelog from the release text
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body > release_body.md
+          python build.py --plain release_body.md changelog.txt
+          if [ -z "$(tr -d '[:space:]' < changelog.txt)" ]; then echo "Release $TAG" > changelog.txt; fi
+
+      - name: Publish the release to Orca Cloud
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          changelog="$(head -c 4000 changelog.txt)"
+          metadata="$(jq -cn --arg version "$version" --arg changelog "$changelog" \
+            '{version: $version, changelog: $changelog}')"
+          args=(--form-string "metadata=$metadata")
+          for file in dist/*.py; do
+            args+=(-F "files=@$file")
+          done
+          # Orca Cloud answers once it has processed the release, including its automated
+          # review, which can take many minutes: wait up to 20 min. EDIT_CONFLICT and 5xx are
+          # retried. A timeout is not: the release may have arrived anyway.
+          for attempt in 1 2 3; do
+            rm -f response.json
+            oidc_token="$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=orcacloud" | jq -r .value)"
+            status="$(curl -sS --max-time 1200 -o response.json -w '%{http_code}' \
+              -H "Authorization: Bearer $oidc_token" \
+              "${args[@]}" \
+              https://api.orcaslicer.com/api/v1/plugin-publish/releases)" || status="000"
+            echo "attempt $attempt: HTTP $status"
+            cat response.json 2>/dev/null || true
+            echo
+            [ "$status" = "201" ] && exit 0
+            if [ "$status" = "000" ]; then
+              echo "::warning::No answer from Orca Cloud. Check the plugin page for version $version before running this again."
+              exit 1
+            fi
+            if grep -q '"EDIT_CONFLICT"' response.json 2>/dev/null || [ "${status:0:1}" = "5" ]; then
+              [ "$attempt" -lt 3 ] && { echo "retrying in 60 s"; sleep 60; }
+              continue
+            fi
+            exit 1
+          done
+          exit 1

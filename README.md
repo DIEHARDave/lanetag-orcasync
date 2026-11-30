@@ -115,6 +115,10 @@ The matching and naming logic are plain functions, tested without OrcaSlicer:
 python -m unittest discover -s tests
 ```
 
+### Orca Cloud
+
+Each published GitHub release `v<version>` is uploaded to Orca Cloud by `.github/workflows/publish-orcacloud.yml`. `build.py` writes the plugin once per platform into `dist/`, as Orca Cloud expects, and checks that the tag matches the plugin's version. The release text becomes the changelog. An existing release can be sent by hand: Actions → Publish plugin to Orca Cloud → Run workflow, with its tag. The plugin page's description is `orcacloud/description.md`.
+
 ## License
 
 GPL-3.0. See [LICENSE](LICENSE).
