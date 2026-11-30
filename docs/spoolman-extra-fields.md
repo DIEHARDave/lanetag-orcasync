@@ -1,6 +1,6 @@
 # Orca filament settings in Spoolman: field list
 
-**Decided (2026-11-29) and built in v0.2.0:**
+**Decided (2026-11-29) and built in v0.3.0:**
 - One value per filament.
 - Spoolman keys are `orca_<Orca key>`.
 - Manual sync either way from the LaneTag tab, plus optional automatic sync in one direction.
