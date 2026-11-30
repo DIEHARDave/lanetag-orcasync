@@ -1318,7 +1318,8 @@ presets share their built-in parent's id, which the Sync above then replaces wit
 built-in profile, so many presets share one; a Generic one (Generic PLA, …) adds nothing over the material and
 is left unticked. Matches use the presets of the printer selected now.</p>
 <div class="row"><button id="scanIds">Find filament ids</button>
-  <button id="writeIds" disabled>Write selected to Spoolman</button></div>
+  <button id="writeIds" disabled>Write selected to Spoolman</button>
+  <label><input type="checkbox" id="hideGeneric" checked> Hide shared Generic ids</label></div>
 <table id="idTable" hidden><thead><tr><th></th><th>Spoolman filament</th><th>Preset</th><th>Id</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="idStatus"></div>
 <script>
@@ -1388,9 +1389,9 @@ $('create').onclick = () => {
 $('scanIds').onclick = () => send('scan_ids');
 $('writeIds').onclick = () => {
   const items = [];
-  document.querySelectorAll('#idTable tbody tr').forEach((tr, i) => {
-    const box = tr.querySelector('input[type=checkbox]');
-    if (box && box.checked) items.push({id: ids[i].id, filament_id: ids[i].filament_id});
+  document.querySelectorAll('#idTable tbody tr[data-i]').forEach(tr => {
+    const box = tr.querySelector('input[type=checkbox]'), r = ids[Number(tr.dataset.i)];
+    if (box && box.checked) items.push({id: r.id, filament_id: r.filament_id});
   });
   if (items.length) send('write_ids', {items});
 };
@@ -1413,13 +1414,19 @@ function renderMissing(items) {
 function renderIds(rows) {
   ids = rows;
   $('idTable').hidden = false;
-  $('idTable').tBodies[0].innerHTML = rows.map(r => {
+  // Rows keep their index into ids (data-i), so hiding some doesn't shift what gets written.
+  const hide = $('hideGeneric').checked;
+  const shown = rows.map((r, i) => [r, i]).filter(([r]) => !(hide && r.generic));
+  const hidden = rows.length - shown.length;
+  $('idTable').tBodies[0].innerHTML = shown.map(([r, i]) => {
     const changes = r.filament_id && r.filament_id !== r.current && !r.generic;
-    return '<tr><td>' + (r.filament_id ? '<input type="checkbox"' + (changes ? ' checked' : '') + '>' : '') + '</td><td>' +
+    return '<tr data-i="' + i + '"><td>' + (r.filament_id ? '<input type="checkbox"' + (changes ? ' checked' : '') + '>' : '') + '</td><td>' +
       esc(r.name || '#' + r.id) + '</td><td>' + esc(r.preset || '—') + '</td><td class="dim">' + esc(r.filament_id || '—') +
       '</td><td>' + esc(r.status) + '</td></tr>';
-  }).join('') || '<tr><td colspan="5" class="dim">No Spoolman filaments</td></tr>';
+  }).join('') + (hidden ? '<tr><td colspan="5" class="dim">' + hidden + ' row(s) with a shared Generic id hidden</td></tr>' : '') ||
+    '<tr><td colspan="5" class="dim">No Spoolman filaments</td></tr>';
 }
+$('hideGeneric').onchange = () => { if (ids.length) renderIds(ids); };
 orca.onMessage(m => {
   if (!m) return;
   if (m.printer !== undefined) $('printer').textContent = m.printer;
