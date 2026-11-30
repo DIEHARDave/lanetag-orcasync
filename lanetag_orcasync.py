@@ -65,7 +65,7 @@ except ImportError:  # unit tests and plain Python
     orca = None
 
 BUNDLE_ID = "spoolman"
-BUNDLE_NAME = "LaneTag OrcaSync"
+BUNDLE_NAME = "LaneTag Presets"  # shown in OrcaSlicer's preset lists; the id stays "spoolman"
 PLUGIN_VERSION = "0.2.0"
 HTTP_TIMEOUT = 5
 
@@ -836,10 +836,28 @@ def create_presets(items, snap):
             raise ValueError('A preset named "%s" already exists' % name)
         _write_json_atomic(os.path.join(bundle_dir, "filament", name + ".json"), preset_json(dict(item, name=name)))
         created.append(name)
-    _write_json_atomic(os.path.join(bundle_dir, "bundle_metadata.json"),
-                       {"id": BUNDLE_ID, "name": BUNDLE_NAME, "version": PLUGIN_VERSION})
+    write_bundle_metadata(bundle_dir)
     orca.host.preset.bundles.reload_local(BUNDLE_ID)
     return created
+
+
+def write_bundle_metadata(bundle_dir):
+    _write_json_atomic(os.path.join(bundle_dir, "bundle_metadata.json"),
+                       {"id": BUNDLE_ID, "name": BUNDLE_NAME, "version": PLUGIN_VERSION})
+
+
+def rename_existing_bundle(folder):
+    """Give a bundle made under an older name ("Orca Spoolman Presets") the current one.
+
+    Only the shown name changes: the id, and with it every preset's "_local/spoolman/<name>",
+    stays, so projects and slot choices still find them. OrcaSlicer shows it from its next start.
+    Returns True when it renamed."""
+    bundle_dir = os.path.join(_data_dir(), "user", folder, "_local", BUNDLE_ID)
+    data = _read_json(os.path.join(bundle_dir, "bundle_metadata.json"))
+    if data is None or data.get("name") == BUNDLE_NAME:
+        return False
+    write_bundle_metadata(bundle_dir)
+    return True
 
 
 PAGE = r"""<!doctype html>
@@ -881,7 +899,7 @@ in the printer preset. Run OrcaSlicer's own Sync first when the number of lanes 
 
 <h2>Create missing presets</h2>
 <p class="note">Spoolman filaments no preset matches. Created presets are read-only templates in the
-"spoolman" bundle: tune one and save it as your own preset.</p>
+"LaneTag Presets" bundle: tune one and save it as your own preset.</p>
 <div class="row"><button id="scan">Find missing presets</button>
   <button id="create" disabled>Create selected</button></div>
 <table id="missTable" hidden><thead><tr><th></th><th>Preset name</th><th>Inherits</th><th>Defaults</th><th>Spoolman filaments</th></tr></thead><tbody></tbody></table>
@@ -1714,6 +1732,11 @@ if orca is not None:
                     if command == "save_auto":
                         settings[AUTO_KEY] = bool(message.get("auto"))
                         save_settings(settings)
+                    else:
+                        try:
+                            rename_existing_bundle(preset_snapshot(bundle)["folder"])
+                        except Exception:
+                            pass  # cosmetic: the name only shows in preset lists
                     self._post({"auto": settings[AUTO_KEY], "printer": printer_line(printer_info(bundle)),
                                 "done": True, "message": "Saved." if command == "save_auto" else ""})
                 elif command in JOB_COMMANDS:

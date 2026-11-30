@@ -75,7 +75,7 @@ Each new preset:
 
 - **inherits a built-in preset meant for any printer:** the vendor's own preset for that material when OrcaSlicer has one (the one sharing the most words with the line and adding the fewest others), otherwise Generic \<material\>. A printer-specific parent is used only when nothing else exists, because the new preset would then show up only for that printer;
 - **takes from Spoolman:** the nozzle temperature, the bed temperature (smooth and textured plates), density and diameter, using the most common values among the filaments in the group;
-- **is saved to** the local preset bundle `user/<your preset folder>/_local/spoolman/filament/`, which OrcaSlicer loads immediately.
+- **is saved to** the local preset bundle **LaneTag Presets**, in `user/<your preset folder>/_local/spoolman/filament/`, which OrcaSlicer loads immediately. Bundles made by older versions, named "Orca Spoolman Presets", get the new name when the LaneTag tab opens, and show it from OrcaSlicer's next start.
 
 Bundle presets are read-only templates. To tune one, edit it and save it as your own preset, either with the same name or as "Name @Printer". Your copy then wins the match. To remove a created preset, delete its file from the bundle folder and restart OrcaSlicer.
 

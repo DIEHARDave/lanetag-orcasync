@@ -1,3 +1,4 @@
+import json
 import os
 import struct
 import sys
@@ -286,6 +287,29 @@ class HostTest(unittest.TestCase):
         self.assertEqual(replies[0], {"message": "first", "done": True})
         self.assertEqual(replies[1]["done"], True)
         self.assertIn("division", replies[1]["error"])
+
+
+class BundleNameTest(unittest.TestCase):
+    def test_old_bundle_gets_the_new_name_and_keeps_its_id(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as data_dir:
+            bundle = os.path.join(data_dir, "user", "me", "_local", osp.BUNDLE_ID)
+            os.makedirs(bundle)
+            meta = os.path.join(bundle, "bundle_metadata.json")
+            with open(meta, "w", encoding="utf-8") as stream:
+                json.dump({"id": "spoolman", "name": "Orca Spoolman Presets", "version": "0.1.0"}, stream)
+            original = osp._data_dir
+            osp._data_dir = lambda: data_dir
+            try:
+                self.assertTrue(osp.rename_existing_bundle("me"))
+                self.assertFalse(osp.rename_existing_bundle("me"))       # already renamed
+                self.assertFalse(osp.rename_existing_bundle("nobody"))   # no bundle: nothing written
+            finally:
+                osp._data_dir = original
+            with open(meta, encoding="utf-8") as stream:
+                data = json.load(stream)
+            self.assertEqual((data["id"], data["name"]), ("spoolman", "LaneTag Presets"))
+            self.assertFalse(os.path.exists(os.path.join(data_dir, "user", "nobody")))
 
 
 class BrandingTest(unittest.TestCase):
