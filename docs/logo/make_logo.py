@@ -6,11 +6,11 @@ LANETAG_LOGO_DIR is LaneTag's docs/logo (lanetag-logo.svg, lanetag-mark.svg).
 The OrcaSlicer plugin keeps LaneTag's spool and reader card. Each LaneTag
 product has its own accent (LaneTag orange, LaneTag USB teal, the USB bridge
 purple); OrcaSync's is rose. The ESP32 board at the cable end becomes a round
-sync badge, linked to a Spoolman spool and an OrcaSlicer orca: the plugin ties
-the tags, Spoolman and OrcaSlicer together. An "OrcaSync" tag sits under the
-wordmark (LaneTag's canvas and wordmark size are kept, so the family logos
-line up). The spool and orca glyphs are drawn here, not the projects' own
-logos. The mark is LaneTag's spool with the badge and its two links; the tab
+sync badge, linked to Spoolman's and OrcaSlicer's own logos (third-party/,
+kept as they are so users recognize them): the plugin ties the tags, Spoolman
+and OrcaSlicer together. An "OrcaSync" tag sits under the wordmark (LaneTag's
+canvas and wordmark size are kept, so the family logos line up). The mark is
+LaneTag's spool with the badge and its two links; the tab
 icon is the spool with a bigger badge only, so it reads at 20 px. The tag is
 Poppins Bold (SIL OFL), converted to outlines like LaneTag's wordmark.
 Needs fontTools.
@@ -44,6 +44,13 @@ def f(v):
     s = "%.2f" % v
     s = s.rstrip("0").rstrip(".")
     return "0" if s == "-0" else s
+
+
+def append(svg, content):
+    """Add content at the end of the root <svg>. Only the last </svg> closes the root: the
+    embedded logos are nested <svg> elements with their own."""
+    head, tail = svg.rsplit("</svg>", 1)
+    return head + content + "\n</svg>" + tail
 
 
 def recolor(svg):
@@ -81,38 +88,37 @@ def sync_badge(cx, cy, r, gid="sync-badge"):
     return "\n".join(o)
 
 
-def spool_glyph(cx, cy, r):
-    """Spoolman: a spool seen from the front, flange, filament ring and hub."""
-    s = r / 100.0
-    o = ['<g id="spoolman-glyph" transform="translate(%s %s) scale(%s)">' % (f(cx), f(cy), f(s))]
-    o.append('<circle r="86" fill="%s" stroke="%s" stroke-width="7"/>' % (SLATE, INK))
-    o.append('<circle r="68" fill="%s" stroke="%s" stroke-width="6"/>' % (ROSE, INK))
-    for rr in (58, 48):
-        o.append('<circle r="%d" fill="none" stroke="%s" stroke-width="4"/>' % (rr, ROSE_D))
-    o.append('<circle r="36" fill="%s" stroke="%s" stroke-width="6"/>' % (SLATE, INK))
-    o.append('<circle r="13" fill="%s"/>' % INK)
-    o.append("</g>")
-    return "\n".join(o)
+THIRD_PARTY = os.path.join(os.path.dirname(os.path.abspath(__file__)), "third-party")
 
 
-def orca_glyph(cx, cy, r):
-    """OrcaSlicer: an orca seen from the side, black with its white eye patch and belly."""
-    s = r / 100.0
-    # A blunt round head, a tall dorsal fin and big white markings tell an orca from a shark.
-    body = ("M-84 4C-86-18-62-34-24-34C10-34 44-26 64-12C70-8 74-4 76 0"
-            "C60 12 30 26-10 28C-48 30-82 24-84 4Z")
-    fin = "M-10-32C-8-58-2-78 8-92C14-68 20-48 28-28Z"
-    tail = "M62-10C72-26 84-38 96-42C94-24 90-10 86-2C92 6 96 22 98 36C86 28 74 14 62 4Z"
-    flipper = "M-34 20C-40 36-34 48-20 52C-16 40-16 28-22 20Z"
-    belly = "M-80 12C-62 24-30 30 8 22C-8 32-32 38-54 34C-68 30-78 22-80 12Z"
-    patch = "M-60-12C-54-24-34-26-22-16C-32-6-52-2-60-12Z"
-    o = ['<g id="orca-glyph" transform="translate(%s %s) scale(%s)">' % (f(cx), f(cy), f(s))]
-    for d in (fin, tail, body, flipper):
-        o.append('<path d="%s" fill="%s" stroke="%s" stroke-width="5" stroke-linejoin="round"/>' % (d, INK, INK))
-    o.append('<path d="%s" fill="%s"/>' % (belly, WHITE))
-    o.append('<path d="%s" fill="%s"/>' % (patch, WHITE))
-    o.append("</g>")
-    return "\n".join(o)
+def embedded_logo(file_name, prefix, cx, cy, size):
+    """Another project's logo (third-party/) as a nested <svg> centred on (cx, cy).
+
+    Inkscape's own markup is dropped, and ids get a prefix so they cannot clash with the
+    logo's or with each other's."""
+    svg = open(os.path.join(THIRD_PARTY, file_name), encoding="utf-8").read()
+    svg = re.sub(r"<\?xml.*?\?>|<!--.*?-->", "", svg, flags=re.S)
+    svg = re.sub(r"<(sodipodi|inkscape):[\w-]+\b[^>]*?/>", "", svg, flags=re.S)
+    svg = re.sub(r"<(sodipodi|inkscape):([\w-]+)\b.*?</\1:\2>", "", svg, flags=re.S)
+    svg = re.sub(r"<metadata\b.*?</metadata>|<desc\b.*?</desc>", "", svg, flags=re.S)
+    svg = re.sub(r'\s(?:sodipodi|inkscape|xmlns:sodipodi|xmlns:inkscape|xmlns:svg)(?::[\w-]+)?="[^"]*"', "", svg)
+    svg = re.sub(r'\bid="([^"]+)"', lambda m: 'id="%s-%s"' % (prefix, m.group(1)), svg)
+    svg = re.sub(r"url\(#([^)]+)\)", lambda m: "url(#%s-%s)" % (prefix, m.group(1)), svg)
+    svg = re.sub(r'href="#([^"]+)"', lambda m: 'href="#%s-%s"' % (prefix, m.group(1)), svg)
+    root = re.search(r"<svg\b[^>]*>", svg).group(0)
+    view_box = re.search(r'viewBox="([^"]+)"', root).group(1)
+    inner = svg[svg.index(root) + len(root):svg.rindex("</svg>")].strip()
+    return ('<svg id="%s" x="%s" y="%s" width="%s" height="%s" viewBox="%s" '
+            'xmlns:xlink="http://www.w3.org/1999/xlink">\n%s\n</svg>'
+            % (prefix, f(cx - size / 2), f(cy - size / 2), f(size), f(size), view_box, inner))
+
+
+def spoolman_logo(cx, cy, r):
+    return embedded_logo("spoolman.svg", "spoolman-logo", cx, cy, r * 1.5)
+
+
+def orca_logo(cx, cy, r):
+    return embedded_logo("OrcaSlicer_gradient_circle.svg", "orcaslicer-logo", cx, cy, r * 2.0)
 
 
 def link(x0, y0, x1, y1):
@@ -123,14 +129,14 @@ def link(x0, y0, x1, y1):
 
 
 def node(cx, cy, r, glyph, gid):
-    return '<g id="%s">\n%s\n%s\n</g>' % (gid, disc(cx, cy, r, WHITE, GREY), glyph(cx, cy, r * 0.78))
+    return '<g id="%s">\n%s\n%s\n</g>' % (gid, disc(cx, cy, r, WHITE, GREY), glyph(cx, cy, r))
 
 
 def hub(bx, by, br, nodes):
     """The sync badge with its links to Spoolman and OrcaSlicer; nodes: (cx, cy, r) for each."""
     (sx, sy, sr), (ox, oy, orr) = nodes
     o = ['<g id="sync-hub">', link(bx, by, sx, sy), link(bx, by, ox, oy),
-         node(sx, sy, sr, spool_glyph, "spoolman-node"), node(ox, oy, orr, orca_glyph, "orca-node"),
+         node(sx, sy, sr, spoolman_logo, "spoolman-node"), node(ox, oy, orr, orca_logo, "orcaslicer-node"),
          sync_badge(bx, by, br), "</g>"]
     return "\n".join(o)
 
@@ -190,7 +196,7 @@ def lockup(src_svg, lane_color):
         raise SystemExit("no esp32 group in " + SRC)
     svg = re.sub(r'(<path id="word-lane" fill=")[^"]+', r"\g<1>" + lane_color, svg)
     svg = svg.replace("<title>LaneTag</title>", TITLE)
-    return svg.replace("</svg>", tag("OrcaSync") + "\n</svg>")
+    return append(svg, tag("OrcaSync"))
 
 
 src = open(os.path.join(SRC, "lanetag-logo.svg"), encoding="utf-8").read()
@@ -199,9 +205,9 @@ for name, lane in (("lanetag-orcasync-logo.svg", SLATE_D), ("lanetag-orcasync-lo
 
 src_mark = recolor(open(os.path.join(SRC, "lanetag-mark.svg"), encoding="utf-8").read())
 src_mark = src_mark.replace("<title>LaneTag</title>", TITLE)
-the_mark = src_mark.replace("</svg>", hub(300, 300, 54, [(206, 362, 30), (358, 212, 30)]) + "\n</svg>")
+the_mark = append(src_mark, hub(300, 300, 54, [(206, 362, 30), (358, 212, 30)]))
 open(os.path.join(OUT, "lanetag-orcasync-mark.svg"), "w", encoding="utf-8", newline="\n").write(the_mark)
 # Tab icon: the spool with a bigger badge only, cropped, so the sync sign still reads at 20-24 px.
-icon = src_mark.replace("</svg>", sync_badge(292, 286, 100) + "\n</svg>").replace(
+icon = append(src_mark, sync_badge(292, 286, 100)).replace(
     'viewBox="0 0 400 400" width="400" height="400"', 'viewBox="64 40 338 338" width="64" height="64"')
 open(os.path.join(OUT, "lanetag-orcasync-icon.svg"), "w", encoding="utf-8", newline="\n").write(icon)

@@ -70,26 +70,259 @@
 <g id="spoolman-node">
 <circle cx="46.43" cy="361.63" r="30" fill="#c8d0d8" stroke="#1b2632" stroke-width="3"/>
 <circle cx="43.43" cy="359.53" r="30" fill="#ffffff" stroke="#1b2632" stroke-width="3"/>
-<g id="spoolman-glyph" transform="translate(43.43 359.53) scale(0.23)">
-<circle r="86" fill="#3a4e63" stroke="#1b2632" stroke-width="7"/>
-<circle r="68" fill="#e0407b" stroke="#1b2632" stroke-width="6"/>
-<circle r="58" fill="none" stroke="#a8285a" stroke-width="4"/>
-<circle r="48" fill="none" stroke="#a8285a" stroke-width="4"/>
-<circle r="36" fill="#3a4e63" stroke="#1b2632" stroke-width="6"/>
-<circle r="13" fill="#1b2632"/>
+<svg id="spoolman-logo" x="20.93" y="337.03" width="45" height="45" viewBox="0 0 220 220" xmlns:xlink="http://www.w3.org/1999/xlink">
+<path style="stroke:#000;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#dc7734;fill-rule:nonzero;opacity:1" id="spoolman-logo-path1" stroke-linecap="round" d="M -116.77741 -67.23295 C -116.77741 -94.5956 -94.5956 -116.77741 -67.23295 -116.77741 L 67.23295 -116.77741 L 67.23295 -116.77741 C 94.5956 -116.77741 116.77741 -94.5956 116.77741 -67.23295 L 116.77741 67.23295 L 116.77741 67.23295 C 116.77741 94.5956 94.5956 116.77741 67.23295 116.77741 L -67.23295 116.77741 L -67.23295 116.77741 C -94.5956 116.77741 -116.77741 94.5956 -116.77741 67.23295 z" transform="matrix(0.941963,0,0,0.941963,110,110)" vector-effect="non-scaling-stroke"/><path style="stroke:#598ec7;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#343434;fill-rule:nonzero;opacity:1" id="spoolman-logo-path2" stroke-linecap="round" d="M 0 -22.46181 C 12.39892 -22.46181 22.46181 -12.39892 22.46181 0 C 22.46181 12.39892 12.39892 22.46181 0 22.46181 C -12.39892 22.46181 -22.46181 12.39892 -22.46181 0 C -22.46181 -12.39892 -12.39892 -22.46181 0 -22.46181 z" transform="matrix(4.0068,0,0,4.0068,110,110)" vector-effect="non-scaling-stroke"/><path style="stroke:#fff;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#111;fill-rule:nonzero;opacity:1" id="spoolman-logo-path3" stroke-linecap="round" d="M -33.16071 25.30347 C -35.26675 24.713710000000003 -37.021860000000004 23.25476 -37.98653 21.29195 C -38.95121 19.32914 -39.0341 17.04834 -38.21447 15.020669999999999 L -38.21447 15.020669999999999 L -38.21447 15.020669999999999 C -28.42178 -9.205020000000001 -9.211359999999999 -28.41564 15.014230000000005 -38.20859 L 15.047580000000005 -38.22207 L 15.047580000000005 -38.22207 C 17.067020000000007 -39.03841 19.338600000000007 -38.95586 21.293460000000003 -37.995110000000004 C 23.248330000000003 -37.03435 24.701380000000004 -35.286350000000006 25.288750000000004 -33.188840000000006 L 37.998650000000005 12.198379999999993 L 37.998650000000005 12.198379999999993 C 40.03828000000001 19.481909999999992 37.990640000000006 27.299259999999993 32.64228000000001 32.64761999999999 C 27.293920000000007 37.99597999999999 19.476570000000006 40.04361999999999 12.193040000000007 38.00398999999999 z" transform="matrix(-0.65629473,0.65629473,-0.65629473,-0.65629473,169.99999,109.99999)" vector-effect="non-scaling-stroke"/><path style="stroke:#fff;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#bebebe;fill-rule:nonzero;opacity:1" id="spoolman-logo-path4" stroke-linecap="round" d="M -29.98183 19.80196 L -29.17187 17.09468 L -29.17187 17.09468 C -22.390079999999998 -5.573499999999999 -4.466099999999997 -23.18579 18.31756 -29.568920000000002 L 19.88717 -30.008660000000003 L 29.21402 3.473359999999996 L 29.21402 3.473359999999996 C 31.243070000000003 10.757369999999996 29.183770000000003 18.569419999999994 23.82768 23.906659999999995 C 18.47159 29.243899999999996 10.652330000000001 31.275649999999995 3.375510000000002 29.220929999999996 z" transform="matrix(-0.65629473,0.65629473,-0.65629473,-0.65629473,158.49213,110.08398)" vector-effect="non-scaling-stroke"/><path style="stroke:#fff;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#111;fill-rule:nonzero;opacity:1" id="spoolman-logo-path5" stroke-linecap="round" d="M -33.16071 25.30347 C -35.26675 24.713710000000003 -37.021860000000004 23.25476 -37.98653 21.29195 C -38.95121 19.32914 -39.0341 17.04834 -38.21447 15.020669999999999 L -38.21447 15.020669999999999 L -38.21447 15.020669999999999 C -28.42178 -9.205020000000001 -9.211359999999999 -28.41564 15.014230000000005 -38.20859 L 15.047580000000005 -38.22207 L 15.047580000000005 -38.22207 C 17.067020000000007 -39.03841 19.338600000000007 -38.95586 21.293460000000003 -37.995110000000004 C 23.248330000000003 -37.03435 24.701380000000004 -35.286350000000006 25.288750000000004 -33.188840000000006 L 37.998650000000005 12.198379999999993 L 37.998650000000005 12.198379999999993 C 40.03828000000001 19.481909999999992 37.990640000000006 27.299259999999993 32.64228000000001 32.64761999999999 C 27.293920000000007 37.99597999999999 19.476570000000006 40.04361999999999 12.193040000000007 38.00398999999999 z" transform="matrix(-0.24022054,-0.89651527,0.89651527,-0.24022054,81.095899,162.73972)" vector-effect="non-scaling-stroke"/><path style="stroke:#fff;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#bebebe;fill-rule:nonzero;opacity:1" id="spoolman-logo-path6" stroke-linecap="round" d="M -29.98183 19.80196 L -29.17187 17.09468 L -29.17187 17.09468 C -22.390079999999998 -5.573499999999999 -4.466099999999997 -23.18579 18.31756 -29.568920000000002 L 19.88717 -30.008660000000003 L 29.21402 3.473359999999996 L 29.21402 3.473359999999996 C 31.243070000000003 10.757369999999996 29.183770000000003 18.569419999999994 23.82768 23.906659999999995 C 18.47159 29.243899999999996 10.652330000000001 31.275649999999995 3.375510000000002 29.220929999999996 z" transform="matrix(-0.24022054,-0.89651527,0.89651527,-0.24022054,86.7771,152.73163)" vector-effect="non-scaling-stroke"/><path style="stroke:#fff;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#111;fill-rule:nonzero;opacity:1" id="spoolman-logo-path7" stroke-linecap="round" d="M -33.16071 25.30347 C -35.26675 24.713710000000003 -37.021860000000004 23.25476 -37.98653 21.29195 C -38.95121 19.32914 -39.0341 17.04834 -38.21447 15.020669999999999 L -38.21447 15.020669999999999 L -38.21447 15.020669999999999 C -28.42178 -9.205020000000001 -9.211359999999999 -28.41564 15.014230000000005 -38.20859 L 15.047580000000005 -38.22207 L 15.047580000000005 -38.22207 C 17.067020000000007 -39.03841 19.338600000000007 -38.95586 21.293460000000003 -37.995110000000004 C 23.248330000000003 -37.03435 24.701380000000004 -35.286350000000006 25.288750000000004 -33.188840000000006 L 37.998650000000005 12.198379999999993 L 37.998650000000005 12.198379999999993 C 40.03828000000001 19.481909999999992 37.990640000000006 27.299259999999993 32.64228000000001 32.64761999999999 C 27.293920000000007 37.99597999999999 19.476570000000006 40.04361999999999 12.193040000000007 38.00398999999999 z" transform="matrix(0.89651527,0.24022054,-0.24022054,0.89651527,80.684929,58.484107)" vector-effect="non-scaling-stroke"/><path style="stroke:#fff;stroke-width:0;stroke-dasharray:none;stroke-linecap:butt;stroke-dashoffset:0;stroke-linejoin:miter;stroke-miterlimit:4;fill:#bebebe;fill-rule:nonzero;opacity:1" id="spoolman-logo-path8" stroke-linecap="round" d="M -29.98183 19.80196 L -29.17187 17.09468 L -29.17187 17.09468 C -22.390079999999998 -5.573499999999999 -4.466099999999997 -23.18579 18.31756 -29.568920000000002 L 19.88717 -30.008660000000003 L 29.21402 3.473359999999996 L 29.21402 3.473359999999996 C 31.243070000000003 10.757369999999996 29.183770000000003 18.569419999999994 23.82768 23.906659999999995 C 18.47159 29.243899999999996 10.652330000000001 31.275649999999995 3.375510000000002 29.220929999999996 z" transform="matrix(0.89651527,0.24022054,-0.24022054,0.89651527,86.511593,68.408219)" vector-effect="non-scaling-stroke"/>
+</svg>
 </g>
-</g>
-<g id="orca-node">
+<g id="orcaslicer-node">
 <circle cx="176.43" cy="365.63" r="30" fill="#c8d0d8" stroke="#1b2632" stroke-width="3"/>
 <circle cx="173.43" cy="363.53" r="30" fill="#ffffff" stroke="#1b2632" stroke-width="3"/>
-<g id="orca-glyph" transform="translate(173.43 363.53) scale(0.23)">
-<path d="M-10-32C-8-58-2-78 8-92C14-68 20-48 28-28Z" fill="#1b2632" stroke="#1b2632" stroke-width="5" stroke-linejoin="round"/>
-<path d="M62-10C72-26 84-38 96-42C94-24 90-10 86-2C92 6 96 22 98 36C86 28 74 14 62 4Z" fill="#1b2632" stroke="#1b2632" stroke-width="5" stroke-linejoin="round"/>
-<path d="M-84 4C-86-18-62-34-24-34C10-34 44-26 64-12C70-8 74-4 76 0C60 12 30 26-10 28C-48 30-82 24-84 4Z" fill="#1b2632" stroke="#1b2632" stroke-width="5" stroke-linejoin="round"/>
-<path d="M-34 20C-40 36-34 48-20 52C-16 40-16 28-22 20Z" fill="#1b2632" stroke="#1b2632" stroke-width="5" stroke-linejoin="round"/>
-<path d="M-80 12C-62 24-30 30 8 22C-8 32-32 38-54 34C-68 30-78 22-80 12Z" fill="#ffffff"/>
-<path d="M-60-12C-54-24-34-26-22-16C-32-6-52-2-60-12Z" fill="#ffffff"/>
-</g>
+<svg id="orcaslicer-logo" x="143.43" y="333.53" width="60" height="60" viewBox="0 0 1280 1280" xmlns:xlink="http://www.w3.org/1999/xlink">
+<defs
+     id="orcaslicer-logo-defs6">
+    <linearGradient
+      
+       id="orcaslicer-logo-linearGradient4731">
+      <stop
+         style="stop-color:#000000;stop-opacity:1;"
+         offset="0"
+         id="orcaslicer-logo-stop4727" />
+      <stop
+         style="stop-color:#000000;stop-opacity:0;"
+         offset="1"
+         id="orcaslicer-logo-stop4729" />
+    </linearGradient>
+    <linearGradient
+       id="orcaslicer-logo-linearGradient3247"
+      >
+      <stop
+         style="stop-color:#9c1a1a;stop-opacity:1;"
+         offset="0"
+         id="orcaslicer-logo-stop3245" />
+    </linearGradient>
+    <linearGradient
+       id="orcaslicer-logo-linearGradient3241"
+      >
+      <stop
+         style="stop-color:#f9f9f9;stop-opacity:0.69999999;"
+         offset="0"
+         id="orcaslicer-logo-stop3239" />
+    </linearGradient>
+    <clipPath
+       clipPathUnits="userSpaceOnUse"
+       id="orcaslicer-logo-clipPath16">
+      <path
+         d="M 0,792 H 612 V 0 H 0 Z"
+         id="orcaslicer-logo-path14" />
+    </clipPath>
+    <radialGradient
+      
+       xlink:href="#orcaslicer-logo-linearGradient4731"
+       id="orcaslicer-logo-radialGradient4733"
+       cx="306.27165"
+       cy="387.85163"
+       fx="306.27165"
+       fy="387.85163"
+       r="299.72855"
+       gradientTransform="matrix(1,0,0,1.1982454,0,-76.889815)"
+       gradientUnits="userSpaceOnUse" />
+    <filter
+       style="color-interpolation-filters:sRGB;"
+      
+       id="orcaslicer-logo-filter5943"
+       x="-0.24125646"
+       y="-0.1967501"
+       width="1.4825129"
+       height="1.3935002">
+      <feFlood
+         flood-opacity="0.498039"
+         flood-color="rgb(0,0,0)"
+         result="flood"
+         id="orcaslicer-logo-feFlood5933" />
+      <feComposite
+         in="flood"
+         in2="SourceGraphic"
+         operator="in"
+         result="composite1"
+         id="orcaslicer-logo-feComposite5935" />
+      <feGaussianBlur
+         in="composite1"
+         stdDeviation="30.5296"
+         result="blur"
+         id="orcaslicer-logo-feGaussianBlur5937" />
+      <feOffset
+         dx="0"
+         dy="0"
+         result="offset"
+         id="orcaslicer-logo-feOffset5939" />
+      <feComposite
+         in="SourceGraphic"
+         in2="offset"
+         operator="over"
+         result="fbSourceGraphic"
+         id="orcaslicer-logo-feComposite5941" />
+      <feColorMatrix
+         result="fbSourceGraphicAlpha"
+         in="fbSourceGraphic"
+         values="0 0 0 -1 0 0 0 0 -1 0 0 0 0 -1 0 0 0 0 1 0"
+         id="orcaslicer-logo-feColorMatrix5945" />
+      <feFlood
+         id="orcaslicer-logo-feFlood5947"
+         flood-opacity="0.498039"
+         flood-color="rgb(0,0,0)"
+         result="flood"
+         in="fbSourceGraphic" />
+      <feComposite
+         in2="fbSourceGraphic"
+         id="orcaslicer-logo-feComposite5949"
+         in="flood"
+         operator="in"
+         result="composite1" />
+      <feGaussianBlur
+         id="orcaslicer-logo-feGaussianBlur5951"
+         in="composite1"
+         stdDeviation="30.5296"
+         result="blur" />
+      <feOffset
+         id="orcaslicer-logo-feOffset5953"
+         dx="0"
+         dy="0"
+         result="offset" />
+      <feComposite
+         in2="offset"
+         id="orcaslicer-logo-feComposite5955"
+         in="fbSourceGraphic"
+         operator="over"
+         result="composite2" />
+    </filter>
+  </defs>
+  
+  <g
+    
+     id="orcaslicer-logo-layer1"
+    
+     transform="matrix(0.99895749,0,0,0.99799215,-0.93372196,0.06231743)"
+     style="display:inline;fill:none">
+    <ellipse
+       style="fill:#fafafa;fill-opacity:1;fill-rule:evenodd;stroke:#d7d4c3;stroke-width:1.65725;stroke-opacity:0.717514"
+       id="orcaslicer-logo-path713"
+       cx="641.53418"
+       cy="646.4707"
+       rx="624.27289"
+       ry="624.87671" />
+  </g>
+  <g
+     id="orcaslicer-logo-g8"
+    
+    
+     transform="matrix(1.3333333,0,0,-1.3333333,0,1056)"
+     style="display:inline">
+    <g
+       id="orcaslicer-logo-g10"
+       transform="translate(180.11526,-78.365764)"
+       style="filter:url(#orcaslicer-logo-filter5943)">
+      <g
+         id="orcaslicer-logo-g3273"
+         transform="translate(-7.9549494,-26.516507)"
+         style="display:inline;opacity:0.284974;mix-blend-mode:overlay;fill-opacity:1;fill:url(#orcaslicer-logo-radialGradient4733)">
+        <g
+           id="orcaslicer-logo-g3271"
+           clip-path="url(#orcaslicer-logo-clipPath16)"
+           style="fill-opacity:1;fill:url(#orcaslicer-logo-radialGradient4733)">
+          <g
+             id="orcaslicer-logo-g3253"
+             transform="translate(59.7287,115.3517)"
+             style="fill-opacity:1;fill:url(#orcaslicer-logo-radialGradient4733)">
+            <path
+               d="m 0,0 c 53.332,-53.285 126.698,-86.317 207.744,-86.646 164.049,-0.664 298.355,134.38 297.699,299.337 -0.324,81.496 -33.176,155.271 -86.17,208.899 z"
+               style="fill:url(#orcaslicer-logo-radialGradient4733);fill-opacity:1;fill-rule:nonzero;stroke:none"
+               id="orcaslicer-logo-path3251" />
+          </g>
+          <g
+             id="orcaslicer-logo-g3257"
+             transform="translate(479.0017,536.9419)"
+             style="fill-opacity:1;fill:url(#orcaslicer-logo-radialGradient4733)">
+            <path
+               d="m 0,0 -419.273,-421.59 c 0.298,-0.298 0.606,-0.587 0.906,-0.884 146.894,74.925 348.023,206.579 486.003,316.297 C 52.756,-65.97 29.506,-29.859 0,0"
+               style="fill:url(#orcaslicer-logo-radialGradient4733);fill-opacity:1;fill-rule:nonzero;stroke:none"
+               id="orcaslicer-logo-path3255" />
+          </g>
+          <g
+             id="orcaslicer-logo-g3261"
+             transform="translate(397.0372,747)"
+             style="fill-opacity:1;fill:url(#orcaslicer-logo-radialGradient4733)">
+            <path
+               d="m 0,0 c -163.742,0 -296.482,-133.473 -296.482,-298.121 0,-81.979 32.915,-156.223 86.172,-210.117 l 419.273,421.59 C 155.364,-33.096 81.529,0 0,0"
+               style="fill:url(#orcaslicer-logo-radialGradient4733);fill-opacity:1;fill-rule:nonzero;stroke:none"
+               id="orcaslicer-logo-path3259" />
+          </g>
+          <g
+             id="orcaslicer-logo-g3265"
+             transform="translate(397.0372,747)"
+             style="fill-opacity:1;fill:url(#orcaslicer-logo-radialGradient4733)">
+            <path
+               d="m 0,0 c -56.714,0 -109.702,-16.022 -154.751,-43.796 -24.127,6.312 -54.061,11.37 -88.437,11.157 -59.938,-0.372 -108.713,-16.603 -141.822,-31.784 -8.218,-3.768 -6.898,-15.967 1.941,-17.829 21.801,-4.593 50.498,-14.324 78.883,-35.28 17.931,-13.238 31.574,-27.883 41.856,-41.597 -21.794,-41.504 -34.152,-88.793 -34.152,-138.992 0,-29.952 4.412,-58.865 12.586,-86.137 12.54,27.79 25.699,46.391 29.916,52.184 27.229,37.41 56.015,56.883 98.542,85.651 31.328,21.193 74.856,46.047 199.916,97.449 0,0 39.121,11.017 91.587,42.212 20.912,12.433 36.823,24.17 41.863,42.526 0.355,1.293 0.677,2.57 0.973,3.83 C 129.175,-22.506 67.208,0 0,0"
+               style="fill:url(#orcaslicer-logo-radialGradient4733);fill-opacity:1;fill-rule:nonzero;stroke:none"
+               id="orcaslicer-logo-path3263" />
+          </g>
+          <g
+             id="orcaslicer-logo-g3269"
+             transform="translate(446.5563,646.8041)"
+             style="fill-opacity:1;fill:url(#orcaslicer-logo-radialGradient4733)">
+            <path
+               d="m 0,0 c 10.875,-19.229 -10.891,-52.305 -48.616,-73.879 -37.725,-21.573 -77.124,-23.474 -88,-4.245 -10.875,19.229 10.891,52.305 48.617,73.879 C -50.274,17.328 -10.875,19.229 0,0"
+               style="fill:url(#orcaslicer-logo-radialGradient4733);fill-opacity:1;fill-rule:nonzero;stroke:none"
+               id="orcaslicer-logo-path3267" />
+          </g>
+        </g>
+      </g>
+      <g
+         id="orcaslicer-logo-g12"
+         clip-path="url(#orcaslicer-logo-clipPath16)">
+        <g
+           id="orcaslicer-logo-g18"
+           transform="translate(59.7287,115.3517)">
+          <path
+             d="m 0,0 c 53.332,-53.285 126.698,-86.317 207.744,-86.646 164.049,-0.664 298.355,134.38 297.699,299.337 -0.324,81.496 -33.176,155.271 -86.17,208.899 z"
+             style="fill:#292826;fill-opacity:1;fill-rule:nonzero;stroke:none"
+             id="orcaslicer-logo-path20" />
+        </g>
+        <g
+           id="orcaslicer-logo-g22"
+           transform="translate(479.0017,536.9419)">
+          <path
+             d="m 0,0 -419.273,-421.59 c 0.298,-0.298 0.606,-0.587 0.906,-0.884 146.894,74.925 348.023,206.579 486.003,316.297 C 52.756,-65.97 29.506,-29.859 0,0"
+             style="fill:#009789;fill-opacity:1;fill-rule:nonzero;stroke:none"
+             id="orcaslicer-logo-path24" />
+        </g>
+        <g
+           id="orcaslicer-logo-g26"
+           transform="translate(397.0372,747)">
+          <path
+             d="m 0,0 c -163.742,0 -296.482,-133.473 -296.482,-298.121 0,-81.979 32.915,-156.223 86.172,-210.117 l 419.273,421.59 C 155.364,-33.096 81.529,0 0,0"
+             style="fill:#292826;fill-opacity:1;fill-rule:nonzero;stroke:none"
+             id="orcaslicer-logo-path28" />
+        </g>
+        <g
+           id="orcaslicer-logo-g30"
+           transform="translate(397.0372,747)">
+          <path
+             d="m 0,0 c -56.714,0 -109.702,-16.022 -154.751,-43.796 -24.127,6.312 -54.061,11.37 -88.437,11.157 -59.938,-0.372 -108.713,-16.603 -141.822,-31.784 -8.218,-3.768 -6.898,-15.967 1.941,-17.829 21.801,-4.593 50.498,-14.324 78.883,-35.28 17.931,-13.238 31.574,-27.883 41.856,-41.597 -21.794,-41.504 -34.152,-88.793 -34.152,-138.992 0,-29.952 4.412,-58.865 12.586,-86.137 12.54,27.79 25.699,46.391 29.916,52.184 27.229,37.41 56.015,56.883 98.542,85.651 31.328,21.193 74.856,46.047 199.916,97.449 0,0 39.121,11.017 91.587,42.212 20.912,12.433 36.823,24.17 41.863,42.526 0.355,1.293 0.677,2.57 0.973,3.83 C 129.175,-22.506 67.208,0 0,0"
+             style="fill:#262523;fill-opacity:1;fill-rule:nonzero;stroke:none"
+             id="orcaslicer-logo-path32" />
+        </g>
+        <g
+           id="orcaslicer-logo-g34"
+           transform="translate(446.5563,646.8041)">
+          <path
+             d="m 0,0 c 10.875,-19.229 -10.891,-52.305 -48.616,-73.879 -37.725,-21.573 -77.124,-23.474 -88,-4.245 -10.875,19.229 10.891,52.305 48.617,73.879 C -50.274,17.328 -10.875,19.229 0,0"
+             style="fill:#ffffff;fill-opacity:1;fill-rule:nonzero;stroke:none"
+             id="orcaslicer-logo-path36" />
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>
 </g>
 <g id="sync-badge">
 <circle cx="103.23" cy="296.19" r="38" fill="#a8285a" stroke="#1b2632" stroke-width="3"/>

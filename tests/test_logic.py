@@ -275,6 +275,11 @@ class BrandingTest(unittest.TestCase):
         with open(path, encoding="utf-8") as stream:
             self.assertEqual(osp.ICON_SVG, stream.read().strip())
 
+    def test_embedded_spoolman_icon_matches_its_file(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "docs", "logo", "third-party", "spoolman.svg")
+        with open(path, encoding="utf-8") as stream:
+            self.assertEqual(osp.SPOOLMAN_SVG, stream.read().strip())
+
 
 class MiscTest(unittest.TestCase):
     def test_decode_extra(self):

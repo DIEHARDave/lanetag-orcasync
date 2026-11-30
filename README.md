@@ -98,7 +98,7 @@ The matching and naming logic are plain functions, tested without OrcaSlicer:
 python -m unittest discover -s tests
 ```
 
-The logos are generated from [LaneTag's](https://github.com/DIEHARDave/LaneTag/tree/main/docs/logo) with `docs/logo/make_logo.py`, which needs fontTools and Poppins Bold (SIL OFL). It also writes the tab icon. Paste that icon into `ICON_SVG` in the plugin; a test checks that the two match.
+The logos are generated from [LaneTag's](https://github.com/DIEHARDave/LaneTag/tree/main/docs/logo) with `docs/logo/make_logo.py`, which needs fontTools and Poppins Bold (SIL OFL). It also writes the LaneTag tab icon. The logo shows Spoolman's and OrcaSlicer's own logos, kept in `docs/logo/third-party` (see its README). Paste the tab icon into `ICON_SVG` in the plugin, and Spoolman's logo, the Spoolman tab's icon, into `SPOOLMAN_SVG`; tests check that both match their files.
 
 ```sh
 python docs/logo/make_logo.py ../LaneTag/docs/logo Poppins-Bold.ttf docs/logo
