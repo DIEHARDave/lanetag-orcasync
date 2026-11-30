@@ -365,5 +365,92 @@ class MiscTest(unittest.TestCase):
         self.assertEqual(osp._first("PLA"), "PLA")
 
 
+SYNC_CANDIDATES = [cand("Sunlu HS PLA+ 2.0", osp.RANK_USER), cand("SUNLU PLA+ 2.0 @System", osp.RANK_SYSTEM)]
+
+
+def sunlu(fid, name, extra=None, **native):
+    return dict({"id": fid, "name": name, "material": "PLA+", "vendor": {"name": "Sunlu"}, "extra": extra or {}},
+                **native)
+
+
+class SettingsSyncTest(unittest.TestCase):
+    def test_values_convert_both_ways(self):
+        self.assertEqual(osp.setting_from_orca("int", ["215", "215"]), 215)
+        self.assertEqual(osp.setting_from_orca("float", ["0.04"]), 0.04)
+        self.assertEqual(osp.setting_from_orca("percent", ["100%"]), 100)
+        self.assertIs(osp.setting_from_orca("bool", ["1"]), True)
+        self.assertEqual(osp.setting_from_orca("enum", ["50%"]), "50%")
+        self.assertIsNone(osp.setting_from_orca("float", ["nil"]))
+        self.assertEqual(osp.setting_to_orca("percent", 99.5), "99.5%")
+        self.assertEqual(osp.setting_to_orca("bool", False), "0")
+        self.assertEqual(osp.setting_to_orca("float", 0.0400), "0.04")
+        self.assertEqual(osp.setting_from_spoolman("float", "0.04"), 0.04)
+        self.assertEqual(osp.setting_from_spoolman("bool", "true"), True)
+        self.assertIsNone(osp.setting_from_spoolman("int", None))
+        self.assertEqual(osp.setting_from_serialized("percent", "95%,95%"), 95)
+        self.assertEqual(osp.setting_from_serialized("text", '"line one";"x"'), "line one")
+        for key, kind, _unit, _label in osp.SYNC_SETTINGS:
+            self.assertRegex(osp.SETTINGS_PREFIX + key, r"^[a-z0-9_]{1,64}$")  # Spoolman's key rule
+
+    def test_push_writes_own_settings_clears_dropped_ones_and_keeps_native_unless_set(self):
+        own = {"Sunlu HS PLA+ 2.0": osp.preset_own_settings(
+            {"pressure_advance": ["0.035"], "nozzle_temperature": ["215"], "filament_notes": ["n"]})}
+        fils = [sunlu(1, "HS PLA+ 2.0 Blue", {"orca_fan_min_speed": "40", "orca_pressure_advance": "0.035"},
+                      settings_extruder_temp=210, density=1.24),
+                sunlu(2, "PLA+ 2.0 Black")]  # matches the built-in: nothing of its own to publish
+        rows = osp.plan_push(fils, SYNC_CANDIDATES, own)
+        self.assertEqual([r["id"] for r in rows], [1])
+        row = rows[0]
+        self.assertEqual(row["extra"], {"orca_fan_min_speed": None, "orca_filament_notes": '"n"'})
+        self.assertEqual(row["native"], {"settings_extruder_temp": 215})
+        self.assertNotIn("density", row["native"])  # the preset doesn't set it: Spoolman's stays
+
+    def test_pull_takes_agreed_values_skips_conflicts_and_unpublished_native(self):
+        effective = {"Sunlu HS PLA+ 2.0": {"pressure_advance": 0.03, "filament_flow_ratio": 0.98,
+                                           "nozzle_temperature": 220, "fan_min_speed": 35}}
+        fils = [sunlu(1, "HS PLA+ 2.0 Blue", {"orca_pressure_advance": "0.04", "orca_filament_flow_ratio": "0.95"},
+                      settings_extruder_temp=215),
+                sunlu(2, "HS PLA+ 2.0 Green", {"orca_pressure_advance": "0.04", "orca_filament_flow_ratio": "0.97"},
+                      settings_extruder_temp=215),
+                sunlu(3, "HS PLA+ 2.0 Pink", {}, settings_extruder_temp=200)]  # never published: ignored
+        rows = osp.plan_pull(fils, SYNC_CANDIDATES, effective)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["set"], {"pressure_advance": 0.04, "nozzle_temperature": 215})
+        self.assertEqual(sorted(rows[0]["conflicts"]), ["filament_flow_ratio"])
+
+    def test_values_equal_to_the_parent_are_not_the_presets_own(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "Full.json")
+            with open(path, "w", encoding="utf-8") as stream:
+                json.dump({"pressure_advance": ["0.04"], "fan_min_speed": ["35"], "filament_flow_ratio": ["0.95"]}, stream)
+            snap = {"others": {"Full": {"file": path}},
+                    "parent_effective": {"Full": {"pressure_advance": 0.04, "fan_min_speed": 35, "filament_flow_ratio": 0.98}}}
+            self.assertEqual(osp.own_settings_by_preset(snap), {"Full": {"filament_flow_ratio": 0.95}})
+
+    def test_pull_changes_nothing_when_spoolman_matches(self):
+        effective = {"Sunlu HS PLA+ 2.0": {"pressure_advance": 0.04}}
+        fils = [sunlu(1, "HS PLA+ 2.0 Blue", {"orca_pressure_advance": "0.04"})]
+        self.assertEqual(osp.plan_pull(fils, SYNC_CANDIDATES, effective), [])
+
+    def test_apply_writes_every_variant_and_raises_updated_time(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "P.json")
+            info = os.path.join(folder, "P.info")
+            with open(path, "w", encoding="utf-8") as stream:
+                json.dump({"name": "P", "filament_extruder_variant": ["A", "B"], "pressure_advance": ["0.02", "0.02"]},
+                          stream)
+            with open(info, "w", encoding="utf-8") as stream:
+                stream.write("sync_info = \nupdated_time = 1\n")
+            osp.apply_to_preset_file(path, {"pressure_advance": 0.04, "filament_shrink": 99.5}, info)
+            with open(path, encoding="utf-8") as stream:
+                data = json.load(stream)
+            self.assertEqual(data["pressure_advance"], ["0.04", "0.04"])
+            self.assertEqual(data["filament_shrink"], ["99.5%", "99.5%"])
+            with open(info, encoding="utf-8") as stream:
+                self.assertNotIn("updated_time = 1\n", stream.read())
+
+
 if __name__ == "__main__":
     unittest.main()

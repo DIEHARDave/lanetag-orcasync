@@ -555,10 +555,296 @@ def ids_to_write(rows):
     return [r for r in rows if r["filament_id"] and r["filament_id"] != r["current"] and not r["generic"]]
 
 
+# Filament settings sync: OrcaSlicer preset <-> Spoolman filament. See docs/spoolman-extra-fields.md.
+#
+# One value per filament. Each setting below is a Spoolman extra field "orca_<Orca key>"; four map to
+# Spoolman's own fields instead. Only settings a preset sets itself travel: an empty Spoolman field
+# means "as the preset's parent", so nothing inherited is ever copied.
+
+SETTINGS_PREFIX = "orca_"
+
+# (Orca key, kind, unit, label). kind: int, float, percent, bool, enum, text.
+SYNC_SETTINGS = [
+    # Temperatures
+    ("nozzle_temperature_initial_layer", "int", "°C", "Nozzle temperature, first layer"),
+    ("nozzle_temperature_range_low", "int", "°C", "Nozzle temperature range, min"),
+    ("nozzle_temperature_range_high", "int", "°C", "Nozzle temperature range, max"),
+    ("hot_plate_temp_initial_layer", "int", "°C", "Smooth PEI plate, first layer"),
+    ("textured_plate_temp", "int", "°C", "Textured PEI plate"),
+    ("textured_plate_temp_initial_layer", "int", "°C", "Textured PEI plate, first layer"),
+    ("cool_plate_temp", "int", "°C", "Cool plate"),
+    ("cool_plate_temp_initial_layer", "int", "°C", "Cool plate, first layer"),
+    ("eng_plate_temp", "int", "°C", "Engineering plate"),
+    ("eng_plate_temp_initial_layer", "int", "°C", "Engineering plate, first layer"),
+    ("textured_cool_plate_temp", "int", "°C", "Textured cool plate"),
+    ("textured_cool_plate_temp_initial_layer", "int", "°C", "Textured cool plate, first layer"),
+    ("supertack_plate_temp", "int", "°C", "SuperTack plate"),
+    ("supertack_plate_temp_initial_layer", "int", "°C", "SuperTack plate, first layer"),
+    ("temperature_vitrification", "int", "°C", "Softening temperature"),
+    ("chamber_temperature", "int", "°C", "Chamber temperature"),
+    ("activate_chamber_temp_control", "bool", "", "Chamber temperature control"),
+    # Flow and pressure advance
+    ("filament_flow_ratio", "float", "", "Flow ratio"),
+    ("filament_max_volumetric_speed", "float", "mm³/s", "Max volumetric speed"),
+    ("enable_pressure_advance", "bool", "", "Pressure advance on"),
+    ("pressure_advance", "float", "", "Pressure advance"),
+    ("adaptive_pressure_advance", "bool", "", "Adaptive pressure advance on"),
+    ("adaptive_pressure_advance_model", "text", "", "Adaptive PA measurements"),
+    ("adaptive_pressure_advance_bridges", "float", "", "Adaptive PA, bridges"),
+    ("adaptive_pressure_advance_overhangs", "bool", "", "Adaptive PA within features"),
+    ("filament_shrink", "percent", "%", "Shrinkage XY"),
+    ("filament_shrinkage_compensation_z", "percent", "%", "Shrinkage Z"),
+    # Cooling
+    ("fan_min_speed", "float", "%", "Fan min speed"),
+    ("fan_max_speed", "float", "%", "Fan max speed"),
+    ("fan_cooling_layer_time", "float", "s", "Fan max speed below layer time"),
+    ("slow_down_layer_time", "float", "s", "Slow down below layer time"),
+    ("slow_down_min_speed", "float", "mm/s", "Slow down min speed"),
+    ("slow_down_for_layer_cooling", "bool", "", "Slow down for layer cooling"),
+    ("dont_slow_down_outer_wall", "bool", "", "Don't slow down outer walls"),
+    ("close_fan_the_first_x_layers", "int", "layers", "No cooling for the first layers"),
+    ("full_fan_speed_layer", "int", "layer", "Full fan speed at layer"),
+    ("enable_overhang_bridge_fan", "bool", "", "Overhang and bridge fan on"),
+    ("overhang_fan_speed", "int", "%", "Overhang and bridge fan speed"),
+    ("overhang_fan_threshold", "enum", "", "Overhang fan threshold"),
+    ("internal_bridge_fan_speed", "int", "%", "Internal bridge fan speed"),
+    ("support_material_interface_fan_speed", "int", "%", "Support interface fan speed"),
+    ("additional_cooling_fan_speed", "int", "%", "Auxiliary fan speed"),
+    ("reduce_fan_stop_start_freq", "bool", "", "Keep fan always on"),
+    ("activate_air_filtration", "bool", "", "Air filtration"),
+    ("during_print_exhaust_fan_speed", "int", "%", "Exhaust fan during print"),
+    ("complete_print_exhaust_fan_speed", "int", "%", "Exhaust fan after print"),
+    # Other
+    ("filament_notes", "text", "", "Orca filament notes"),
+    ("filament_is_support", "bool", "", "Support material"),
+    ("filament_soluble", "bool", "", "Soluble"),
+]
+SETTING_KINDS = {key: kind for key, kind, _unit, _label in SYNC_SETTINGS}
+ENUM_CHOICES = {"overhang_fan_threshold": ["0%", "10%", "25%", "50%", "75%", "95%"]}
+# Settings Spoolman already has a field for: Orca key -> (Spoolman field, kind).
+NATIVE_SETTINGS = {
+    "nozzle_temperature": ("settings_extruder_temp", "int"),
+    "hot_plate_temp": ("settings_bed_temp", "int"),
+    "filament_density": ("density", "float"),
+    "filament_diameter": ("diameter", "float"),
+}
+ALL_SETTING_KINDS = dict(SETTING_KINDS, **{k: kind for k, (_f, kind) in NATIVE_SETTINGS.items()})
+SPOOLMAN_FIELD_TYPES = {"int": "integer", "float": "float", "percent": "float", "bool": "boolean",
+                        "enum": "choice", "text": "text"}
+
+
+def setting_from_orca(kind, raw):
+    """A preset file's value (a list of strings, one per extruder variant) as a plain value; None
+    when it is unset ("nil") or does not parse."""
+    if isinstance(raw, list):
+        raw = raw[0] if raw else None
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if text in ("", "nil") and kind != "text":
+        return None
+    try:
+        if kind == "int":
+            return int(round(float(text)))
+        if kind in ("float", "percent"):
+            value = float(text.rstrip("%"))
+            return int(value) if value.is_integer() else value
+        if kind == "bool":
+            return text.lower() in ("1", "true")
+    except ValueError:
+        return None
+    return str(raw)
+
+
+def setting_to_orca(kind, value):
+    """The string OrcaSlicer stores for a plain value."""
+    if kind == "bool":
+        return "1" if value else "0"
+    if kind == "percent":
+        return "%s%%" % _number_text(value)
+    if kind in ("int", "float"):
+        return _number_text(value)
+    return str(value)
+
+
+def _number_text(value):
+    value = float(value)
+    return str(int(value)) if value.is_integer() else ("%.6f" % value).rstrip("0").rstrip(".")
+
+
+def setting_from_serialized(kind, serialized):
+    """Preset.config_value()'s text for a vector option, as a plain value (its first entry)."""
+    if serialized is None:
+        return None
+    if kind == "text":
+        return _first(serialized) if str(serialized).startswith('"') else str(serialized)
+    return setting_from_orca(kind, str(serialized).split(",", 1)[0])
+
+
+def setting_from_spoolman(kind, extra_value):
+    """A Spoolman extra field value (JSON text) as a plain value; None when empty."""
+    if extra_value in (None, ""):
+        return None
+    try:
+        value = json.loads(extra_value)
+    except (TypeError, ValueError):
+        return None
+    if value is None or value == "":
+        return None
+    if kind == "bool":
+        return bool(value)
+    if kind in ("int", "float", "percent"):
+        return setting_from_orca(kind, str(value))
+    return str(value)
+
+
+def setting_to_spoolman(kind, value):
+    if kind == "int":
+        return json.dumps(int(value))
+    if kind in ("float", "percent"):
+        return json.dumps(float(value))
+    if kind == "bool":
+        return json.dumps(bool(value))
+    return json.dumps(str(value))
+
+
+def same_setting(kind, a, b):
+    if a is None or b is None:
+        return a is None and b is None
+    if kind in ("float", "percent"):
+        return abs(float(a) - float(b)) < 1e-9
+    return a == b
+
+
+def preset_own_settings(data):
+    """{Orca key: value} for the synced settings a preset file sets itself."""
+    own = {}
+    for key, kind in ALL_SETTING_KINDS.items():
+        if key in data:
+            value = setting_from_orca(kind, data[key])
+            if value is not None:
+                own[key] = value
+    return own
+
+
+def match_filament(fil, candidates):
+    """(candidate or None, why): the preset a Spoolman filament matches, as Sync slots matches."""
+    vendor = ((fil.get("vendor") or {}).get("name") or "").strip()
+    named = decode_extra((fil.get("extra") or {}).get("orca_preset"))
+    if named:
+        cand = find_named_preset(named, candidates)
+        return cand, "" if cand else 'orca_preset "%s" is not a compatible preset' % named
+    cand = match_preset(spool_keys(vendor, fil.get("material"), fil.get("name")), candidates, fil.get("name") or "")
+    return cand, "" if cand else "No matching preset"
+
+
+def filament_label(fil):
+    vendor = ((fil.get("vendor") or {}).get("name") or "").strip()
+    return " ".join(p for p in (vendor, fil.get("name") or "") if p)
+
+
+def plan_push(filaments, candidates, own_by_preset):
+    """Orca -> Spoolman. One row per Spoolman filament whose preset is a user or bundle preset.
+
+    own_by_preset: {preset name: preset_own_settings()}. A row's "extra" holds the extra fields to
+    write, None for one to clear (the preset no longer sets it); "native" the Spoolman fields to set.
+    """
+    rows = []
+    for fil in filaments:
+        cand, _why = match_filament(fil, candidates)
+        if cand is None or cand["name"] not in own_by_preset:
+            continue  # unmatched, or a built-in preset: it sets nothing of its own
+        own = own_by_preset[cand["name"]]
+        current = fil.get("extra") or {}
+        extra, native, changes = {}, {}, []
+        for key, kind in SETTING_KINDS.items():
+            have = setting_from_spoolman(kind, current.get(SETTINGS_PREFIX + key))
+            want = own.get(key)
+            if not same_setting(kind, want, have):
+                extra[SETTINGS_PREFIX + key] = None if want is None else setting_to_spoolman(kind, want)
+                changes.append(key)
+        for key, (field, kind) in NATIVE_SETTINGS.items():
+            if key not in own:
+                continue  # Spoolman's own value (often from its filament database) stays
+            have = setting_from_orca(kind, str(fil[field])) if fil.get(field) is not None else None
+            if not same_setting(kind, own[key], have):
+                native[field] = own[key]
+                changes.append(key)
+        rows.append({"id": fil.get("id"), "filament": filament_label(fil), "preset": cand["base"],
+                     "preset_name": cand["name"], "extra": extra, "native": native, "changes": changes})
+    return sorted(rows, key=lambda r: (r["preset"].casefold(), r["filament"].casefold()))
+
+
+def plan_pull(filaments, candidates, effective_by_preset):
+    """Spoolman -> Orca. One row per user or bundle preset that Spoolman has values for.
+
+    effective_by_preset: {preset name: {Orca key: value as the preset has it now, inherited or own}}.
+    A row's "set" holds the settings whose Spoolman value differs from the preset's; a setting whose
+    filaments disagree is listed in "conflicts" and left alone. Empty Spoolman fields change nothing,
+    so this never removes a setting from a preset.
+    """
+    values = {}  # preset name -> key -> {value repr: (value, [filament labels])}
+    bases = {}
+    for fil in filaments:
+        cand, _why = match_filament(fil, candidates)
+        if cand is None or cand["name"] not in effective_by_preset:
+            continue
+        bases[cand["name"]] = cand["base"]
+        per_key = values.setdefault(cand["name"], {})
+        extra = fil.get("extra") or {}
+        found = {key: setting_from_spoolman(kind, extra.get(SETTINGS_PREFIX + key))
+                 for key, kind in SETTING_KINDS.items()}
+        # Spoolman's own temperature, density and diameter are always filled, often from its filament
+        # database: they count only for a filament that holds synced settings (was published).
+        if any(value is not None for value in found.values()):
+            for key, (field, kind) in NATIVE_SETTINGS.items():
+                found[key] = setting_from_orca(kind, str(fil[field])) if fil.get(field) is not None else None
+        for key, value in found.items():
+            if value is not None:
+                per_key.setdefault(key, {}).setdefault(repr(value), (value, []))[1].append(filament_label(fil))
+    rows = []
+    for name, per_key in values.items():
+        effective = effective_by_preset[name]
+        changes, conflicts = {}, {}
+        for key, seen in per_key.items():
+            if len(seen) > 1:
+                conflicts[key] = {repr_: labels for repr_, (_v, labels) in seen.items()}
+                continue
+            value = next(iter(seen.values()))[0]
+            if not same_setting(ALL_SETTING_KINDS[key], value, effective.get(key)):
+                changes[key] = value
+        if changes or conflicts:
+            rows.append({"preset": bases[name], "preset_name": name, "set": changes, "conflicts": conflicts})
+    return sorted(rows, key=lambda r: r["preset"].casefold())
+
+
+def apply_to_preset_file(path, changes, info_path=None):
+    """Write settings into a preset file (every extruder variant gets the value). For a user preset,
+    info_path is its .info file, whose updated_time is raised so OrcaSlicer's cloud sync keeps this
+    version and uploads it. OrcaSlicer reads the file at its next start."""
+    data = _read_json(path)
+    if data is None:
+        raise RuntimeError("Cannot read %s" % path)
+    variants = max(1, len(data.get("filament_extruder_variant") or []))
+    for key, value in changes.items():
+        data[key] = [setting_to_orca(ALL_SETTING_KINDS[key], value)] * variants
+    _write_json_atomic(path, data)
+    if info_path and os.path.exists(info_path):
+        with open(info_path, encoding="utf-8") as stream:
+            info = stream.read()
+        info = re.sub(r"(?m)^updated_time = .*$", "updated_time = %d" % int(time.time()), info)
+        with open(info_path, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(info)
+
+
 # Moonraker and Spoolman
 
 MOONRAKER_PORT = 7125
 AUTO_KEY = "after_orca_sync"
+# Automatic settings sync: "off", "push" (Orca -> Spoolman when a filament preset is saved) or "pull"
+# (Spoolman -> Orca when OrcaSlicer starts; the presets load at the start after that).
+SETTINGS_AUTO_KEY = "settings_sync"
+SETTINGS_AUTO_CHOICES = ("off", "push", "pull")
 
 
 def moonraker_candidates(host):
@@ -821,6 +1107,110 @@ def write_filament_ids(moonraker, items):
     return written
 
 
+def settings_snapshot(bundle):
+    """preset_snapshot() plus, for each compatible user and bundle preset, the synced settings as it
+    has them now (inherited or its own). UI thread."""
+    snap = preset_snapshot(bundle)
+    wanted = {c["name"] for c in snap["candidates"] if c["rank"] != RANK_SYSTEM}
+    effective, parents = {}, {}
+
+    def values(preset):
+        return {key: setting_from_serialized(kind, preset.config_value(key)) for key, kind in ALL_SETTING_KINDS.items()}
+    filaments = bundle.filaments
+    for index in range(filaments.size()):
+        preset = filaments.preset(index)
+        if preset.name in wanted:
+            effective[preset.name] = values(preset)
+            parent_name = snap["others"].get(preset.name, {}).get("inherits")
+            parent = filaments.find_preset(parent_name) if parent_name else None
+            if parent is not None:
+                parents[preset.name] = values(parent)
+    snap["effective"] = effective
+    # What each preset's parent has: a value equal to it is not the preset's own (some presets store a
+    # full copy of every setting), so it is not published.
+    snap["parent_effective"] = parents
+    return snap
+
+
+def own_settings_by_preset(snap):
+    """{preset name: preset_own_settings()} for the user and bundle presets with a readable file,
+    without the values its parent has too."""
+    result = {}
+    parents = snap.get("parent_effective") or {}
+    for name, info in (snap.get("others") or {}).items():
+        data = _read_json(info["file"]) if info.get("file") else None
+        if data is not None:
+            parent = parents.get(name, {})
+            result[name] = {key: value for key, value in preset_own_settings(data).items()
+                            if not same_setting(ALL_SETTING_KINDS[key], value, parent.get(key))}
+    return result
+
+
+def ensure_setting_fields(moonraker):
+    """Create the Spoolman extra fields the sync needs; returns how many it created."""
+    existing = {f.get("key") for f in moonraker.spoolman("/v1/field/filament") or []}
+    created = 0
+    for order, (key, kind, unit, label) in enumerate(SYNC_SETTINGS):
+        field = SETTINGS_PREFIX + key
+        if field in existing:
+            continue
+        body = {"name": "Orca: " + label, "field_type": SPOOLMAN_FIELD_TYPES[kind], "order": 100 + order}
+        if unit:
+            body["unit"] = unit
+        if kind == "enum":
+            body["choices"] = ENUM_CHOICES[key]
+            body["multi_choice"] = False
+        moonraker.spoolman("/v1/field/filament/" + field, "POST", body)
+        created += 1
+    return created
+
+
+def sync_scan(moonraker, snap, direction):
+    filaments = moonraker.spoolman("/v1/filament") or []
+    if direction == "push":
+        return plan_push(filaments, snap["candidates"], own_settings_by_preset(snap))
+    return plan_pull(filaments, snap["candidates"], snap["effective"])
+
+
+def sync_apply(moonraker, snap, direction, only=None):
+    """Apply the current plan; only: filament ids (push) or preset names (pull) to limit it to.
+    Returns a message."""
+    rows = sync_scan(moonraker, snap, direction)
+    if only is not None:
+        keep = set(only)
+        rows = [r for r in rows if (r["id"] if direction == "push" else r["preset_name"]) in keep]
+    if direction == "push":
+        created = ensure_setting_fields(moonraker) if rows else 0
+        written = 0
+        for row in rows:
+            if not row["changes"]:
+                continue
+            body = dict(row["native"])
+            if row["extra"]:
+                body["extra"] = row["extra"]  # Spoolman merges extra; None removes a field
+            moonraker.spoolman("/v1/filament/%d" % row["id"], "PATCH", body)
+            written += 1
+        return "Orca → Spoolman: updated %d filament(s)%s." % (
+            written, ", created %d Spoolman field(s)" % created if created else "")
+    changed_user, changed_bundle = [], 0
+    for row in rows:
+        if not row["set"]:
+            continue
+        path = snap["others"][row["preset_name"]]["file"]
+        is_bundle = row["preset_name"].startswith("_local/")
+        apply_to_preset_file(path, row["set"], None if is_bundle else path[:-5] + ".info")
+        if is_bundle:
+            changed_bundle += 1  # a bundle reloads now
+        else:
+            changed_user.append(row["preset"])
+    if changed_bundle and orca is not None:
+        orca.host.preset.bundles.reload_local(BUNDLE_ID)
+    message = "Spoolman → Orca: updated %d preset(s)" % (len(changed_user) + changed_bundle)
+    if changed_user:
+        message += "; restart OrcaSlicer to load %s" % ", ".join(changed_user)
+    return message + "."
+
+
 def create_presets(items, snap):
     """Write the chosen presets into the local bundle and reload it."""
     taken = {c["base"].casefold() for c in snap["candidates"] if c["rank"] != RANK_BUNDLE}
@@ -897,6 +1287,22 @@ in the printer preset. Run OrcaSlicer's own Sync first when the number of lanes 
 <table id="syncTable" hidden><thead><tr><th>Slot</th><th>Spool</th><th>Preset</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="syncStatus"></div>
 
+<h2>Filament settings ↔ Spoolman</h2>
+<p class="note">Copies the settings your presets set themselves (temperatures, flow ratio, pressure advance, max volumetric
+speed, cooling, shrinkage …) between each preset and the Spoolman filaments it matches, as Spoolman fields named
+orca_&lt;setting&gt;. A setting your preset doesn't set stays empty in Spoolman, and an empty Spoolman field changes
+nothing in Orca. Presets updated from Spoolman load at OrcaSlicer's next start (LaneTag Presets at once).</p>
+<div class="row"><button id="findPush">Find changes Orca → Spoolman</button>
+  <button id="findPull">Find changes Spoolman → Orca</button>
+  <button id="applySettings" disabled>Apply selected</button></div>
+<label class="row">Automatic: <select id="settingsAuto">
+  <option value="off">Off</option>
+  <option value="push">Orca → Spoolman when I save a filament preset</option>
+  <option value="pull">Spoolman → Orca when OrcaSlicer starts</option></select></label>
+<table id="settingsTable" hidden><thead><tr><th></th><th id="settingsHead1">Spoolman filament</th><th>Preset</th>
+  <th>Changes</th></tr></thead><tbody></tbody></table>
+<div class="status" id="settingsStatus"></div>
+
 <h2>Create missing presets</h2>
 <p class="note">Spoolman filaments no preset matches. Created presets are read-only templates in the
 "LaneTag Presets" bundle: tune one and save it as your own preset.</p>
@@ -920,11 +1326,13 @@ is left unticked. Matches use the presets of the printer selected now.</p>
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Each command reports in its own section.
-const SECTION = {sync: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus'};
-let missing = [], ids = [], busy = false, last = 'sync';
+const SECTION = {sync: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
+                 settings_scan: 'settingsStatus', settings_apply: 'settingsStatus'};
+let missing = [], ids = [], settingsRows = [], settingsDir = '', busy = false, last = 'sync';
 function setBusy(value) {
   busy = value;
-  ['sync', 'scan', 'scanIds'].forEach(id => $(id).disabled = value);
+  ['sync', 'scan', 'scanIds', 'findPush', 'findPull'].forEach(id => $(id).disabled = value);
+  $('applySettings').disabled = value || !settingsRows.some(settingsChanges);
   $('create').disabled = value || !missing.length;
   $('writeIds').disabled = value || !ids.some(r => r.filament_id && r.filament_id !== r.current);
 }
@@ -937,6 +1345,38 @@ function send(command, extra) {
 $('sync').onclick = () => send('sync');
 $('auto').onchange = () => orca.postMessage({command: 'save_auto', auto: $('auto').checked});
 $('scan').onclick = () => send('scan');
+$('findPush').onclick = () => send('settings_scan', {direction: 'push'});
+$('findPull').onclick = () => send('settings_scan', {direction: 'pull'});
+$('settingsAuto').onchange = () => orca.postMessage({command: 'save_settings_auto', value: $('settingsAuto').value});
+$('applySettings').onclick = () => {
+  const only = [];
+  document.querySelectorAll('#settingsTable tbody tr').forEach((tr, i) => {
+    const box = tr.querySelector('input[type=checkbox]');
+    if (box && box.checked) only.push(settingsDir === 'push' ? settingsRows[i].id : settingsRows[i].preset_name);
+  });
+  if (only.length) send('settings_apply', {direction: settingsDir, only});
+};
+const settingsChanges = r => settingsDir === 'push' ? r.changes.length > 0 : Object.keys(r.set).length > 0;
+const fmt = v => typeof v === 'boolean' ? (v ? 'on' : 'off') : String(v).length > 24 ? String(v).slice(0, 24) + '…' : String(v);
+function renderSettings(rows, direction) {
+  settingsRows = rows; settingsDir = direction;
+  $('settingsTable').hidden = !rows.length && !direction;
+  $('settingsHead1').textContent = direction === 'push' ? 'Spoolman filament' : 'Spoolman filaments agree on';
+  $('settingsTable').tBodies[0].innerHTML = rows.map(r => {
+    let first, changes;
+    if (direction === 'push') {
+      first = esc(r.filament);
+      changes = r.changes.length ? esc(r.changes.join(', ')) : '<span class="dim">up to date</span>';
+    } else {
+      first = Object.keys(r.set).length + ' setting(s)';
+      changes = Object.entries(r.set).map(([k, v]) => esc(k + ' = ' + fmt(v))).join(', ') || '<span class="dim">nothing new</span>';
+      const c = Object.keys(r.conflicts);
+      if (c.length) changes += '<div class="dim">Filaments disagree, left alone: ' + esc(c.join(', ')) + '</div>';
+    }
+    return '<tr><td>' + (settingsChanges(r) ? '<input type="checkbox" checked>' : '') + '</td><td>' + first +
+      '</td><td>' + esc(r.preset) + '</td><td>' + changes + '</td></tr>';
+  }).join('') || '<tr><td colspan="4" class="dim">Nothing to sync</td></tr>';
+}
 $('create').onclick = () => {
   const items = [];
   document.querySelectorAll('#missTable tbody tr').forEach((tr, i) => {
@@ -984,6 +1424,8 @@ orca.onMessage(m => {
   if (!m) return;
   if (m.printer !== undefined) $('printer').textContent = m.printer;
   if (m.auto !== undefined) $('auto').checked = m.auto;
+  if (m.settings_auto !== undefined) $('settingsAuto').value = m.settings_auto;
+  if (m.settings_auto_result) { status('settingsStatus', m.error || m.message, !!m.error); return; }
   if (m.after_sync) {  // a run after OrcaSlicer's Sync, not a reply to this page
     if (m.sync) renderSync(m.sync);
     status('syncStatus', m.error || m.message, !!m.error);
@@ -993,8 +1435,10 @@ orca.onMessage(m => {
   if (m.sync) renderSync(m.sync);
   if (m.missing) renderMissing(m.missing);
   if (m.ids) renderIds(m.ids);
+  if (m.settings_rows) renderSettings(m.settings_rows, m.settings_direction);
   setBusy(false);
-  if (m.message !== undefined || m.error) status(SECTION[last] || 'syncStatus', m.error || m.message, !!m.error);
+  if (m.message !== undefined || m.error)
+    status(m.settings_rows ? 'settingsStatus' : SECTION[last] || 'syncStatus', m.error || m.message, !!m.error);
 });
 orca.postMessage({command: 'init'});
 // The plugin API has no printer-changed event for pages: ask for the selected printer every few seconds.
@@ -1538,7 +1982,9 @@ def _settings_path():
 
 def load_settings():
     data = _read_json(_settings_path()) or {}
-    return {AUTO_KEY: data.get(AUTO_KEY) is not False}
+    auto = data.get(SETTINGS_AUTO_KEY)
+    return {AUTO_KEY: data.get(AUTO_KEY) is not False,
+            SETTINGS_AUTO_KEY: auto if auto in SETTINGS_AUTO_CHOICES else "off"}
 
 
 _system_ids = None
@@ -1635,6 +2081,17 @@ def run_command(worker, command, message, snap):
             return {"ids": rows, "message": "Wrote orca_filament_id on %d filament(s)." % written}
         if command == "spoolman":
             return {"spoolman": moonraker.spoolman_url()}
+        if command == "settings_scan":
+            direction = message.get("direction")
+            rows = sync_scan(moonraker, snap, direction)
+            todo = sum(bool(r["changes"]) for r in rows) if direction == "push" else \
+                sum(bool(r["set"]) for r in rows)
+            return {"settings_rows": rows, "settings_direction": direction,
+                    "message": "%d %s to update." % (todo, "filament(s)" if direction == "push" else "preset(s)")}
+        if command == "settings_apply":
+            direction = message.get("direction")
+            text = sync_apply(moonraker, snap, direction, message.get("only"))
+            return {"settings_rows": [], "settings_direction": direction, "message": text}
     except RuntimeError:
         worker.moonraker = None  # the host may have gone down or changed: look again next time
         raise
@@ -1691,7 +2148,9 @@ class AfterOrcaSync:
 
 WORKER = Worker()
 AFTER_SYNC = AfterOrcaSync(WORKER)
-JOB_COMMANDS = ("sync", "scan", "create", "scan_ids", "write_ids", "spoolman")
+JOB_COMMANDS = ("sync", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply")
+SETTINGS_COMMANDS = ("settings_scan", "settings_apply")
+_startup_pull_done = False  # Spoolman -> Orca at start runs once per OrcaSlicer session
 
 
 if orca is not None:
@@ -1727,27 +2186,51 @@ if orca is not None:
                 bundle = orca.host.preset_bundle()
                 if command == "status":
                     self._post({"printer": printer_line(printer_info(bundle))})
-                elif command in ("init", "save_auto"):
+                elif command in ("init", "save_auto", "save_settings_auto"):
                     settings = load_settings()
                     if command == "save_auto":
                         settings[AUTO_KEY] = bool(message.get("auto"))
+                        save_settings(settings)
+                    elif command == "save_settings_auto":
+                        value = message.get("value")
+                        settings[SETTINGS_AUTO_KEY] = value if value in SETTINGS_AUTO_CHOICES else "off"
                         save_settings(settings)
                     else:
                         try:
                             rename_existing_bundle(preset_snapshot(bundle)["folder"])
                         except Exception:
                             pass  # cosmetic: the name only shows in preset lists
-                    self._post({"auto": settings[AUTO_KEY], "printer": printer_line(printer_info(bundle)),
-                                "done": True, "message": "Saved." if command == "save_auto" else ""})
+                        self._startup_pull(bundle, settings)
+                    self._post({"auto": settings[AUTO_KEY], "settings_auto": settings[SETTINGS_AUTO_KEY],
+                                "printer": printer_line(printer_info(bundle)), "done": True,
+                                "message": "" if command == "init" else "Saved."})
                 elif command in JOB_COMMANDS:
-                    snap = printer_info(bundle) if command == "spoolman" else preset_snapshot(bundle)
+                    snap = printer_info(bundle) if command == "spoolman" else \
+                        settings_snapshot(bundle) if command in SETTINGS_COMMANDS else preset_snapshot(bundle)
                     self._post({"printer": printer_line(snap)})
                     WORKER.submit(lambda worker: run_command(worker, command, message, snap), self._post)
             except Exception as error:
                 self._post({"error": str(error), "done": True})
 
+        def _startup_pull(self, bundle, settings):
+            """Auto Spoolman -> Orca, once per session, when the LaneTag page first loads at start."""
+            global _startup_pull_done
+            if _startup_pull_done or settings[SETTINGS_AUTO_KEY] != "pull":
+                return
+            _startup_pull_done = True
+            snap = settings_snapshot(bundle)
+
+            def job(worker):
+                try:
+                    text = sync_apply(worker.connect(snap.get("print_host")), snap, "pull")
+                except RuntimeError as error:
+                    worker.moonraker = None
+                    text = "Automatic Spoolman → Orca sync failed: %s" % error
+                return {"settings_auto_result": True, "message": text}
+            WORKER.submit(job, self._post)
+
     class LaneTagTab(_Page):
-        """Tab "LaneTag": Sync slots, Create missing presets, Filament ids for Spoolman."""
+        """Tab "LaneTag": Sync slots, settings sync, Create missing presets, Filament ids for Spoolman."""
         PAGE_HTML = PAGE
 
         def get_name(self):
@@ -1758,6 +2241,9 @@ if orca is not None:
 
         # Every capability gets every event; only this one acts on them. UI thread for PresetSelected.
         def on_lifecycle_event(self, event, ctx):
+            if event == orca.LifecycleEvent.PresetSaved:
+                self._preset_saved(ctx.name)
+                return
             if event != orca.LifecycleEvent.PresetSelected:
                 return
             try:
@@ -1768,6 +2254,31 @@ if orca is not None:
                     AFTER_SYNC.schedule(preset_snapshot(bundle), self._post)
             except Exception:
                 pass
+
+        def _preset_saved(self, name):
+            """Auto Orca -> Spoolman: a saved filament preset is published to its Spoolman filaments."""
+            try:
+                if load_settings()[SETTINGS_AUTO_KEY] != "push":
+                    return
+                bundle = orca.host.preset_bundle()
+                if bundle.filaments.find_preset(name) is None:
+                    return  # not a filament preset
+                snap = settings_snapshot(bundle)
+            except Exception:
+                return
+
+            def job(worker):
+                try:
+                    rows = sync_scan(worker.connect(snap.get("print_host")), snap, "push")
+                    ids = [r["id"] for r in rows if r["preset_name"] == name and r["changes"]]
+                    if not ids:
+                        return None
+                    text = sync_apply(worker.connect(snap.get("print_host")), snap, "push", ids)
+                except RuntimeError as error:
+                    worker.moonraker = None
+                    text = "Automatic Orca → Spoolman sync of %s failed: %s" % (name, error)
+                return {"settings_auto_result": True, "message": text}
+            WORKER.submit(job, self._post)
 
     class SpoolmanTab(_Page):
         """Tab "Spoolman": Spoolman's web UI, found through the selected printer's Moonraker."""

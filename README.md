@@ -79,6 +79,21 @@ Each new preset:
 
 Bundle presets are read-only templates. To tune one, edit it and save it as your own preset, either with the same name or as "Name @Printer". Your copy then wins the match. To remove a created preset, delete its file from the bundle folder and restart OrcaSlicer.
 
+## Filament settings ↔ Spoolman
+
+Keeps your filament tuning in Spoolman next to the spools: temperatures (nozzle first layer and range, every plate type, chamber, softening), flow ratio, max volumetric speed, pressure advance (also adaptive), shrinkage, cooling and Orca's filament notes. [docs/spoolman-extra-fields.md](docs/spoolman-extra-fields.md) lists all 49 settings and the ones left out.
+
+- Each setting is a Spoolman extra field named `orca_<Orca setting>`, for example `orca_pressure_advance`. The plugin creates the fields the first time it writes to Spoolman.
+- Nozzle temperature, smooth-plate bed temperature, density and diameter use Spoolman's own fields.
+- **One value per filament.** Every Spoolman filament that matches a preset (the same matching as Sync slots) gets that preset's values.
+- **Only what a preset sets itself travels.** A setting the preset inherits unchanged from its parent stays empty in Spoolman, and an empty Spoolman field never changes a preset. Spoolman's own temperature, density and diameter go to a preset only from filaments that hold synced settings, so values from Spoolman's filament database never overwrite your tuning.
+
+In the **LaneTag** tab:
+
+- **Find changes Orca → Spoolman** lists each Spoolman filament and the settings that would change. **Apply selected** writes them; a setting your preset no longer sets is cleared in Spoolman.
+- **Find changes Spoolman → Orca** lists each preset and the values Spoolman has for it. When the filaments of one preset disagree on a setting, that setting is left alone and listed. **Apply selected** writes the values into the preset files. Plugins can't save presets in a running OrcaSlicer, so your own presets load the new values at OrcaSlicer's next start (and then upload to your OrcaSlicer cloud); LaneTag Presets reload at once.
+- **Automatic**: Off, **Orca → Spoolman when I save a filament preset**, or **Spoolman → Orca when OrcaSlicer starts** (the values load at the start after that, as above).
+
 ## Filament ids for Spoolman
 
 The [lane status spec](https://github.com/prestonbrown/lane-status-spec) gives each lane a `filament_id`: an OrcaSlicer filament id such as `OFHmPYRy`, taken from the Spoolman filament's `orca_filament_id` extra field. OrcaSlicer's filament sync then selects the preset carrying that id instead of guessing from the material.
