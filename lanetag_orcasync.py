@@ -1928,17 +1928,41 @@ body { margin: 24px; font: 13px var(--orca-font, system-ui, sans-serif); color: 
        background: var(--orca-bg, Canvas); }
 button { font: inherit; padding: 5px 12px; }
 .error { color: #d13c32; }
+.help { max-width: 680px; line-height: 1.5; }
+.help li { margin: 4px 0; }
+code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.dim { opacity: .7; }
 </style></head><body>
 <p id="msg">Looking up Spoolman through the selected printer's Moonraker …</p>
+<p class="dim" id="printer"></p>
+<div class="help" id="help" hidden>
+<p>This tab opens the Spoolman that the <b>printer selected in OrcaSlicer</b> uses. It works when:</p>
+<ol>
+<li>The printer preset has the printer's address: the printer's <b>Connection</b> settings (the Wi-Fi icon next to the
+  printer), host <code>192.168.x.x:7125</code> or <code>192.168.x.x</code>.</li>
+<li>The printer is on and its Moonraker answers at that address.</li>
+<li><b>Spoolman is enabled on that printer:</b> its <code>moonraker.conf</code> has a section
+  <pre><code>[spoolman]
+server: http://&lt;spoolman address&gt;:7912</code></pre>
+  and Moonraker was restarted after adding it. On Zmod, Kiln OS and most Klipper setups this is the same setting that
+  shows Spoolman in Mainsail or Fluidd.</li>
+</ol>
+<p>Then select that printer (or fix it) and click <b>Try again</b>.</p>
+</div>
 <p><button id="retry" hidden>Try again</button></p>
 <script>
 'use strict';
 const msg = document.getElementById('msg'), retry = document.getElementById('retry');
-retry.onclick = () => { retry.hidden = true; msg.className = ''; msg.textContent = 'Looking up Spoolman …';
-                        orca.postMessage({command: 'tab_ready'}); };
+retry.onclick = () => { retry.hidden = true; document.getElementById('help').hidden = true; msg.className = '';
+                        msg.textContent = 'Looking up Spoolman …'; orca.postMessage({command: 'tab_ready'}); };
 orca.onMessage(m => {
-  if (m && m.spoolman) { msg.textContent = 'Loading ' + m.spoolman + ' …'; location.replace(m.spoolman); }
-  else if (m && m.error) { msg.textContent = m.error; msg.className = 'error'; retry.hidden = false; }
+  if (!m) return;
+  if (m.printer !== undefined) document.getElementById('printer').textContent = 'Printer: ' + m.printer;
+  if (m.spoolman) { msg.textContent = 'Loading ' + m.spoolman + ' …'; location.replace(m.spoolman); }
+  else if (m.error) {
+    msg.textContent = m.error; msg.className = 'error'; retry.hidden = false;
+    document.getElementById('help').hidden = false;
+  }
 });
 orca.postMessage({command: 'tab_ready'});
 </script></body></html>"""
