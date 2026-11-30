@@ -2,8 +2,8 @@
 <title>LaneTag OrcaSync (lanetag-orcasync)</title>
 <g transform="translate(36 0)"><g id="spool">
 <ellipse cx="230" cy="194" rx="112" ry="150" id="back-flange" fill="#243241" stroke="#1b2632" stroke-width="3"/>
-<path id="filament" d="M151.01 70.72L218.21 65.68A96.32 129 0 0 1 228.99 323.28L161.79 328.32A96.32 129 0 0 1 151.01 70.72Z" fill="#f28a1e" stroke="#1b2632" stroke-width="3" stroke-linejoin="round"/>
-<g id="filament-coils" fill="none" stroke="#c9650f" stroke-width="2.5" stroke-linecap="round">
+<path id="filament" d="M151.01 70.72L218.21 65.68A96.32 129 0 0 1 228.99 323.28L161.79 328.32A96.32 129 0 0 1 151.01 70.72Z" fill="#e0407b" stroke="#1b2632" stroke-width="3" stroke-linejoin="round"/>
+<g id="filament-coils" fill="none" stroke="#a8285a" stroke-width="2.5" stroke-linecap="round">
 <path d="M167.08 69.52A96.32 129 0 0 1 177.86 327.11"/>
 <path d="M177.31 68.75A96.32 129 0 0 1 188.08 326.35"/>
 <path d="M187.54 67.98A96.32 129 0 0 1 198.31 325.58"/>
@@ -16,33 +16,33 @@
 <clipPath id="mk-win0"><path d="M180.1 94.97A84 112.5 0 0 0 119.9 94.97L133.95 143.99A44.8 60 0 0 1 166.05 143.99Z"/></clipPath>
 <path d="M180.1 94.97A84 112.5 0 0 0 119.9 94.97L133.95 143.99A44.8 60 0 0 1 166.05 143.99Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
 <g clip-path="url(#mk-win0)">
-<path d="M180.1 94.97A84 112.5 0 0 0 119.9 94.97L133.95 143.99A44.8 60 0 0 1 166.05 143.99Z" fill="#f28a1e" transform="translate(7 -0.5)"/>
-<path d="M129 134.55A56 75 0 0 1 185 134.55" fill="none" stroke="#c9650f" stroke-width="2.5"/>
-<path d="M122.28 118.96A69.44 93 0 0 1 191.72 118.96" fill="none" stroke="#c9650f" stroke-width="2.5"/>
+<path d="M180.1 94.97A84 112.5 0 0 0 119.9 94.97L133.95 143.99A44.8 60 0 0 1 166.05 143.99Z" fill="#e0407b" transform="translate(7 -0.5)"/>
+<path d="M129 134.55A56 75 0 0 1 185 134.55" fill="none" stroke="#a8285a" stroke-width="2.5"/>
+<path d="M122.28 118.96A69.44 93 0 0 1 191.72 118.96" fill="none" stroke="#a8285a" stroke-width="2.5"/>
 </g>
 <path d="M180.1 94.97A84 112.5 0 0 0 119.9 94.97L133.95 143.99A44.8 60 0 0 1 166.05 143.99Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
 <clipPath id="mk-win1"><path d="M228.42 240.32A84 112.5 0 0 0 228.42 159.68L191.82 178.5A44.8 60 0 0 1 191.82 221.5Z"/></clipPath>
 <path d="M228.42 240.32A84 112.5 0 0 0 228.42 159.68L191.82 178.5A44.8 60 0 0 1 191.82 221.5Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
 <g clip-path="url(#mk-win1)">
-<path d="M228.42 240.32A84 112.5 0 0 0 228.42 159.68L191.82 178.5A44.8 60 0 0 1 191.82 221.5Z" fill="#f28a1e" transform="translate(7 -0.5)"/>
-<path d="M205.5 162A56 75 0 0 1 205.5 237" fill="none" stroke="#c9650f" stroke-width="2.5"/>
-<path d="M217.14 153A69.44 93 0 0 1 217.14 246" fill="none" stroke="#c9650f" stroke-width="2.5"/>
+<path d="M228.42 240.32A84 112.5 0 0 0 228.42 159.68L191.82 178.5A44.8 60 0 0 1 191.82 221.5Z" fill="#e0407b" transform="translate(7 -0.5)"/>
+<path d="M205.5 162A56 75 0 0 1 205.5 237" fill="none" stroke="#a8285a" stroke-width="2.5"/>
+<path d="M217.14 153A69.44 93 0 0 1 217.14 246" fill="none" stroke="#a8285a" stroke-width="2.5"/>
 </g>
 <path d="M228.42 240.32A84 112.5 0 0 0 228.42 159.68L191.82 178.5A44.8 60 0 0 1 191.82 221.5Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
 <clipPath id="mk-win2"><path d="M119.9 305.03A84 112.5 0 0 0 180.1 305.03L166.05 256.01A44.8 60 0 0 1 133.95 256.01Z"/></clipPath>
 <path d="M119.9 305.03A84 112.5 0 0 0 180.1 305.03L166.05 256.01A44.8 60 0 0 1 133.95 256.01Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
 <g clip-path="url(#mk-win2)">
-<path d="M119.9 305.03A84 112.5 0 0 0 180.1 305.03L166.05 256.01A44.8 60 0 0 1 133.95 256.01Z" fill="#f28a1e" transform="translate(7 -0.5)"/>
-<path d="M185 264.45A56 75 0 0 1 129 264.45" fill="none" stroke="#c9650f" stroke-width="2.5"/>
-<path d="M191.72 280.04A69.44 93 0 0 1 122.28 280.04" fill="none" stroke="#c9650f" stroke-width="2.5"/>
+<path d="M119.9 305.03A84 112.5 0 0 0 180.1 305.03L166.05 256.01A44.8 60 0 0 1 133.95 256.01Z" fill="#e0407b" transform="translate(7 -0.5)"/>
+<path d="M185 264.45A56 75 0 0 1 129 264.45" fill="none" stroke="#a8285a" stroke-width="2.5"/>
+<path d="M191.72 280.04A69.44 93 0 0 1 122.28 280.04" fill="none" stroke="#a8285a" stroke-width="2.5"/>
 </g>
 <path d="M119.9 305.03A84 112.5 0 0 0 180.1 305.03L166.05 256.01A44.8 60 0 0 1 133.95 256.01Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
 <clipPath id="mk-win3"><path d="M71.58 159.68A84 112.5 0 0 0 71.58 240.32L108.18 221.5A44.8 60 0 0 1 108.18 178.5Z"/></clipPath>
 <path d="M71.58 159.68A84 112.5 0 0 0 71.58 240.32L108.18 221.5A44.8 60 0 0 1 108.18 178.5Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
 <g clip-path="url(#mk-win3)">
-<path d="M71.58 159.68A84 112.5 0 0 0 71.58 240.32L108.18 221.5A44.8 60 0 0 1 108.18 178.5Z" fill="#f28a1e" transform="translate(7 -0.5)"/>
-<path d="M108.5 237A56 75 0 0 1 108.5 162" fill="none" stroke="#c9650f" stroke-width="2.5"/>
-<path d="M96.86 246A69.44 93 0 0 1 96.86 153" fill="none" stroke="#c9650f" stroke-width="2.5"/>
+<path d="M71.58 159.68A84 112.5 0 0 0 71.58 240.32L108.18 221.5A44.8 60 0 0 1 108.18 178.5Z" fill="#e0407b" transform="translate(7 -0.5)"/>
+<path d="M108.5 237A56 75 0 0 1 108.5 162" fill="none" stroke="#a8285a" stroke-width="2.5"/>
+<path d="M96.86 246A69.44 93 0 0 1 96.86 153" fill="none" stroke="#a8285a" stroke-width="2.5"/>
 </g>
 <path d="M71.58 159.68A84 112.5 0 0 0 71.58 240.32L108.18 221.5A44.8 60 0 0 1 108.18 178.5Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
 </g>
@@ -63,8 +63,8 @@
 </g>
 </g></g>
 <g id="sync-badge">
-<circle cx="300" cy="292" r="100" fill="#00695c" stroke="#1b2632" stroke-width="3"/>
-<circle cx="292" cy="286" r="100" fill="#009688" stroke="#1b2632" stroke-width="3"/>
+<circle cx="302" cy="293" r="100" fill="#a8285a" stroke="#1b2632" stroke-width="3"/>
+<circle cx="292" cy="286" r="100" fill="#e0407b" stroke="#1b2632" stroke-width="3"/>
 <path d="M241.77 272.54A52 52 0 0 1 331.83 252.58" fill="none" stroke="#ffffff" stroke-width="17" stroke-linecap="round"/>
 <path d="M351.12 275.56L347.4 236.9L313.7 265.18Z" fill="#ffffff" stroke="#ffffff" stroke-width="5.95" stroke-linejoin="round"/>
 <path d="M342.23 299.46A52 52 0 0 1 252.17 319.42" fill="none" stroke="#ffffff" stroke-width="17" stroke-linecap="round"/>
