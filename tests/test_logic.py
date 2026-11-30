@@ -1,10 +1,12 @@
 import os
+import struct
 import sys
+import threading
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-import orca_spoolman_presets as osp  # noqa: E402
+import lanetag_orcasync as osp  # noqa: E402
 
 
 def cand(name, rank, bundle_id=""):
@@ -152,6 +154,126 @@ class MissingTest(unittest.TestCase):
         self.assertEqual(data["filament_density"], ["1.24"])
         self.assertIn(data["nozzle_temperature"], (["210"], ["215"]))
         self.assertEqual(data["hot_plate_temp"], ["60"])
+
+
+def _s(text):
+    raw = text.encode("utf-8")
+    return struct.pack("<Q", len(raw)) + raw
+
+
+def _v(items):
+    return struct.pack("<Q", len(items)) + b"".join(_s(i) for i in items)
+
+
+def cache_file(entries):
+    """A .opc file in PresetCacheFormat's layout: header, stamps, then entries."""
+    body = struct.pack("<I", 2) + _s("Vendor") + _s("1.0")
+    for name, inherits, filament_id, includes, description in entries:
+        # A config blob that holds a decoy "true" string, as real configs can.
+        config = b"\x01\x00" + _s("true") + b"\x07" * 13
+        body += (_s(name) + _s("filament/%s.json" % name) + config + _s(inherits) + _v(includes) +
+                 _s(description) + _s("true") + _s("SID" + name[:3]) + _s(filament_id) + _v([]))
+    return struct.pack("<IIQI", osp.CACHE_MAGIC, 2, len(body), 0) + body
+
+
+class FilamentIdTest(unittest.TestCase):
+    def test_reads_ids_and_parents_from_a_vendor_cache(self):
+        data = cache_file([
+            ("SUNLU PLA+ 2.0 @base", "fdm_filament_pla", "OFHmPYRy", [], ""),
+            ("SUNLU PLA+ 2.0 @System", "SUNLU PLA+ 2.0 @base", "", ["inc a", "inc b"], "Sunlu's PLA+ 2.0"),
+            ("Generic BVOH @FF C5", "Generic BVOH @System", "", [], ""),
+        ])
+        found = osp.read_vendor_cache(data, known={"fdm_filament_pla", "Generic BVOH @System"})
+        self.assertEqual(found["SUNLU PLA+ 2.0 @System"], {"inherits": "SUNLU PLA+ 2.0 @base", "filament_id": ""})
+        self.assertEqual(found["SUNLU PLA+ 2.0 @base"]["filament_id"], "OFHmPYRy")
+        self.assertEqual(found["Generic BVOH @FF C5"]["inherits"], "Generic BVOH @System")
+        self.assertEqual(osp.read_vendor_cache(b"not a cache at all, too short"), {})
+
+    def test_preset_ids_follow_the_parent(self):
+        systems = {"SUNLU PLA+ 2.0 @base": {"inherits": "", "filament_id": "OFHmPYRy"},
+                   "SUNLU PLA+ 2.0 @System": {"inherits": "SUNLU PLA+ 2.0 @base", "filament_id": ""}}
+        others = {"Sunlu HS PLA+ 2.0": {"inherits": "SUNLU PLA+ 2.0 @System", "filament_id": "Pabc1234"},
+                  "SM PETG": {"inherits": "Sunlu HS PLA+ 2.0", "filament_id": ""},
+                  "Own PLA": {"inherits": "", "filament_id": "Pdef5678"},
+                  "Bare PLA": {"inherits": "", "filament_id": ""}}
+        ids = {name: osp.preset_filament_id(name, systems, others) for name in others}
+        self.assertEqual(ids, {"Sunlu HS PLA+ 2.0": "OFHmPYRy", "SM PETG": "OFHmPYRy",
+                               "Own PLA": "Pdef5678", "Bare PLA": ""})
+
+    def test_plan_rows(self):
+        systems = {"SUNLU PLA+ 2.0 @System": {"inherits": "", "filament_id": "OFHmPYRy"},
+                   "Generic PLA @System": {"inherits": "", "filament_id": "GFL99"}}
+        others = {"Sunlu HS PLA+ 2.0": {"inherits": "SUNLU PLA+ 2.0 @System", "filament_id": ""}}
+        fils = [
+            {"id": 1, "name": "HS PLA+ 2.0 Olive Green", "material": "PLA+", "vendor": {"name": "Sunlu"}},
+            {"id": 2, "name": "HS PLA+ 2.0 Black", "material": "PLA+", "vendor": {"name": "Sunlu"},
+             "extra": {"orca_filament_id": '"OFHmPYRy"'}},
+            {"id": 3, "name": "Cyan", "material": "PLA", "vendor": {"name": "Jayo"}},
+            {"id": 4, "name": "Red", "material": "PLA", "vendor": {"name": "Jayo"},
+             "extra": {"orca_preset": '"Generic PLA"'}},
+        ]
+        rows = {r["id"]: r for r in osp.plan_filament_ids(fils, CANDIDATES, systems, others)}
+        self.assertEqual((rows[1]["preset"], rows[1]["filament_id"], rows[1]["status"]),
+                         ("Sunlu HS PLA+ 2.0", "OFHmPYRy", "Will set"))
+        self.assertEqual(rows[2]["status"], "Up to date")
+        self.assertEqual(rows[3]["status"], "No matching preset")
+        self.assertEqual((rows[4]["filament_id"], rows[4]["status"]), ("", 'Id "GFL99" is not an OrcaSlicer id'))
+
+    def test_replace_only_what_orca_sync_put_there(self):
+        systems = {"SUNLU PLA+ 2.0 @System": {"inherits": "", "filament_id": "OFHmPYRy"},
+                   "SUNLU PLA+ @System": {"inherits": "", "filament_id": "OFMUWNkp"},
+                   "Generic PLA @System": {"inherits": "", "filament_id": "OFDSrzZ8"}}
+        others = {"Sunlu HS PLA+ 2.0": {"inherits": "SUNLU PLA+ 2.0 @System", "filament_id": ""},
+                  "Sunlu PLA": {"inherits": "SUNLU PLA+ @System", "filament_id": ""}}
+        mine = {"name": "Sunlu HS PLA+ 2.0", "base": "Sunlu HS PLA+ 2.0", "rank": osp.RANK_USER}
+        check = lambda current: osp.replaceable_after_orca_sync(current, mine, systems, others)
+        self.assertTrue(check("SUNLU PLA+ 2.0 @System"))   # the parent OrcaSlicer's sync picked
+        self.assertTrue(check("Generic PLA @System"))      # its fallback by material
+        self.assertFalse(check("SUNLU PLA+ @System"))      # another filament, chosen by hand
+        self.assertFalse(check("Sunlu PLA"))               # a user preset stays
+        self.assertFalse(check("Sunlu HS PLA+ 2.0"))       # already there
+        self.assertFalse(check(""))
+
+    def test_usable_ids(self):
+        self.assertTrue(osp.usable_filament_id("OFHmPYRy"))
+        for bad in ("", "77", "GFL99"):
+            self.assertFalse(osp.usable_filament_id(bad), bad)
+
+
+class HostTest(unittest.TestCase):
+    def test_candidates_from_print_host(self):
+        self.assertEqual(osp.moonraker_candidates("10.0.1.107:7125"), ["http://10.0.1.107:7125"])
+        self.assertEqual(osp.moonraker_candidates("10.0.1.195"), ["http://10.0.1.195", "http://10.0.1.195:7125"])
+        self.assertEqual(osp.moonraker_candidates('"https://printer.local/"'),
+                         ["https://printer.local", "https://printer.local:7125"])
+        self.assertEqual(osp.moonraker_candidates("http://10.0.1.179:7125/api"), ["http://10.0.1.179:7125"])
+        for bad in ("", None, "http://", "10.0.1.1:port"):
+            self.assertEqual(osp.moonraker_candidates(bad), [], bad)
+
+    def test_printer_line(self):
+        self.assertEqual(osp.printer_line({"printer": "C5", "print_host": "10.0.1.107:7125"}), "C5 · 10.0.1.107:7125")
+        self.assertEqual(osp.printer_line({}), "No printer selected · no host in the printer preset")
+    def test_worker_runs_jobs_in_order_and_reports_errors(self):
+        worker, replies, done = osp.Worker(), [], threading.Event()
+
+        def post(reply):
+            replies.append(reply)
+            if len(replies) == 2:
+                done.set()
+
+        worker.submit(lambda w: {"message": "first"}, post)
+        worker.submit(lambda w: 1 / 0, post)
+        self.assertTrue(done.wait(5))
+        self.assertEqual(replies[0], {"message": "first", "done": True})
+        self.assertEqual(replies[1]["done"], True)
+        self.assertIn("division", replies[1]["error"])
+
+
+class BrandingTest(unittest.TestCase):
+    def test_embedded_icon_matches_the_logo_file(self):
+        path = os.path.join(os.path.dirname(__file__), "..", "docs", "logo", "lanetag-orcasync-icon.svg")
+        with open(path, encoding="utf-8") as stream:
+            self.assertEqual(osp.ICON_SVG, stream.read().strip())
 
 
 class MiscTest(unittest.TestCase):

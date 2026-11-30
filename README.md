@@ -1,9 +1,17 @@
-# Orca Spoolman Presets
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/logo/lanetag-orcasync-logo-dark.svg">
+  <img alt="LaneTag OrcaSync" src="docs/logo/lanetag-orcasync-logo.svg" width="520">
+</picture>
 
-An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman](https://github.com/Donkie/Spoolman).
+# LaneTag OrcaSync (lanetag-orcasync)
+
+**Formerly Orca Spoolman Presets (orca_spoolman_presets).** The repository was renamed; GitHub forwards the old address.
+
+An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman](https://github.com/Donkie/Spoolman). Part of the LaneTag family: [LaneTag](https://github.com/DIEHARDave/LaneTag) (Wi-Fi reader) and [LaneTag USB](https://github.com/DIEHARDave/lanetag-nfc) put a spool in each lane, and this plugin puts your matching preset in OrcaSlicer's slots.
 
 - **Sync slots:** for each lane the printer reports, it selects *your* filament preset for that slot. It uses the spool loaded in the lane, not just its material, so a spool of Sunlu HS PLA+ 2.0 gets your tuned "Sunlu HS PLA+ 2.0" preset instead of Generic PLA.
 - **Create missing presets:** for Spoolman filaments OrcaSlicer has no preset for, it creates presets you can tune. Each one is named after the vendor and product line, for example "Jayo PLA", inherits the closest built-in preset, and takes its temperatures and density from Spoolman.
+- **Filament ids for Spoolman:** writes each Spoolman filament's `orca_filament_id`, so the printer's `lane_data` carries a `filament_id` that OrcaSlicer's own sync understands.
 
 ## Requirements
 
@@ -13,17 +21,28 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 
 ## Install
 
-1. Download `orca_spoolman_presets.py`.
-2. In OrcaSlicer, open **Plugins**, choose **Install local plugin** and pick the file.
-3. Run **Orca Spoolman Presets** from the Plugins dialog.
-4. Enter the printer's Moonraker URL, for example `http://10.0.1.107:7125`, and click **Save**.
+1. Download `lanetag_orcasync.py`.
+2. In OrcaSlicer, open **Plugins**, choose **Install local plugin** and pick the file. If you had the plugin under its old name, Orca Spoolman Presets, uninstall that first.
+3. Restart OrcaSlicer. Two tabs appear in the top bar, next to Device:
+   - **LaneTag**: Sync slots at the top, then Create missing presets and Filament ids for Spoolman.
+   - **Spoolman**: Spoolman's own web interface. The address comes from the `[spoolman]` server setting of the printer's Moonraker.
 
-OrcaSlicer asks once for permission to reach that host, and once to write the preset bundle.
+The plugin talks to the host in the selected printer preset's connection settings (`print_host`), so it follows whichever printer you select. A host without a port is tried on port 80 (Mainsail's or Fluidd's nginx) and then on 7125. Set the host in the printer preset's connection settings.
+
+OrcaSlicer asks once for permission to reach each host, once to write the preset bundle and once to run a background thread.
+
+## One Sync button
+
+OrcaSlicer's own **Sync** can't pick your presets: it matches each lane's `filament_id` against built-in presets only, so it picks your preset's built-in parent (or Generic \<type\>). The plugin finishes the job right after it. Once OrcaSlicer's sync has selected its presets, every slot holding the built-in parent of the preset matching that lane's Spoolman spool, or a Generic preset, gets your preset. Your own presets, and built-in presets of another filament that you picked yourself, stay as they are.
+
+Selecting a preset resets that slot's color, and plugins can't set slot colors. **Click OrcaSlicer's Sync a second time** to get the lane colors back. From then on one click is enough, because OrcaSlicer's sync keeps a user preset that has the same filament id as the one it would pick.
+
+Turn this off with the checkbox in the Sync section of the **LaneTag** tab. **Sync slots now** there still works either way.
 
 ## Sync slots
 
 1. Run OrcaSlicer's own filament sync first. It sets the number of slots. The printer must be connected: if the sync button does nothing, check that the printer's host includes Moonraker's port, for example `10.0.1.107:7125`.
-2. Click **Sync slots from printer**. Lane 0 goes to slot 1, lane 1 to slot 2, and so on.
+2. Click OrcaSlicer's **Sync**, or **Sync slots now** in the **LaneTag** tab. Lane 0 goes to slot 1, lane 1 to slot 2, and so on. You need OrcaSlicer's sync again only when the number of lanes changes.
 3. Selecting a preset gives the slot that preset's default color. Run OrcaSlicer's sync again with **Preferences → Filament sync mode** set to **Color only** to get the spools' colors back. OrcaSlicer builds whose plugin API has `set_slot_color` don't need this step: the plugin sets each slot to its lane's color itself.
 
 The preset for each spool is the first one that applies:
@@ -60,12 +79,29 @@ Each new preset:
 
 Bundle presets are read-only templates. To tune one, edit it and save it as your own preset, either with the same name or as "Name @Printer". Your copy then wins the match. To remove a created preset, delete its file from the bundle folder and restart OrcaSlicer.
 
+## Filament ids for Spoolman
+
+The [lane status spec](https://github.com/prestonbrown/lane-status-spec) gives each lane a `filament_id`: an OrcaSlicer filament id such as `OFHmPYRy`, taken from the Spoolman filament's `orca_filament_id` extra field. OrcaSlicer's filament sync then selects the preset carrying that id instead of guessing from the material.
+
+**Find filament ids** matches every Spoolman filament to a preset the same way Sync slots does, and shows the id that preset has. **Write selected to Spoolman** sets `orca_filament_id` on the checked filaments. If Spoolman doesn't have the extra field yet, the plugin creates it.
+
+- The id comes from the preset's built-in parent. Your own presets have no id of their own, and OrcaSlicer matches ids only against base presets. So the sync selects the parent, for example SUNLU PLA+ 2.0 for your "Sunlu HS PLA+ 2.0". Run **Sync slots** afterwards to put your preset in. A slot that already has your preset keeps it.
+- Matching uses the presets of the printer selected in OrcaSlicer. A filament can hold only one id, so if your presets on two printers inherit different parents, the id written suits the printer selected when you write.
+- Bambu `GF…` ids and numbers are never written, as the spec asks.
+- The plugin reads the ids from OrcaSlicer's system profiles in `<data dir>/system`: the `.opc` vendor caches, or unpacked vendor folders.
+
 ## Development
 
 The matching and naming logic are plain functions, tested without OrcaSlicer:
 
-```
+```sh
 python -m unittest discover -s tests
+```
+
+The logos are generated from [LaneTag's](https://github.com/DIEHARDave/LaneTag/tree/main/docs/logo) with `docs/logo/make_logo.py`, which needs fontTools and Poppins Bold (SIL OFL). It also writes the tab icon. Paste that icon into `ICON_SVG` in the plugin; a test checks that the two match.
+
+```sh
+python docs/logo/make_logo.py ../LaneTag/docs/logo Poppins-Bold.ttf docs/logo
 ```
 
 ## License
