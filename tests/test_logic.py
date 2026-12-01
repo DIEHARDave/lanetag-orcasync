@@ -463,5 +463,115 @@ class SettingsSyncTest(unittest.TestCase):
             self.assertIn("updated_time = 1\n", text)  # the cloud's time stays: no timestamp conflict
 
 
+def spool(spool_id, fil_id, name, extra=None):
+    return {"id": spool_id, "filament": {"id": fil_id, "name": name, "vendor": {"name": "SUNLU"},
+                                         "extra": extra or {}}}
+
+
+class FamilyLinksTest(unittest.TestCase):
+    def test_every_project_has_its_logo_and_a_link(self):
+        for key, _name, url, _text in osp.FAMILY:
+            self.assertIn("<svg", osp.FAMILY_LOGOS[key])
+            self.assertIn('data-url="%s"' % url, osp.PAGE)
+            self.assertIn(url, osp.FAMILY_URLS)
+
+    def test_logos_share_the_page_without_id_clashes(self):
+        import re
+        ids = re.findall(r'\bid="([^"]+)"', osp.PAGE)
+        self.assertEqual(len(ids), len(set(ids)))
+        for ref in re.findall(r"url\(#([^)]+)\)", osp.family_html()):
+            self.assertIn(ref, ids)
+
+
+class PrinterPaTest(unittest.TestCase):
+    def test_default_key_drops_the_nozzle(self):
+        self.assertEqual(osp.default_pa_key("Flashforge Creator 5 Pro 0.4 nozzle"), "flashforge_creator_5_pro")
+        self.assertEqual(osp.default_pa_key("Snapmaker U1 (0.4 nozzle)"), "snapmaker_u1")
+        self.assertEqual(osp.default_pa_key("C5 * Flashforge Creator 5 Pro 0.4 nozzle"), "c5")
+        self.assertEqual(osp.default_pa_key("* 1 - Z-Mod - Flashforge Creator 5 Pro 0.4 nozzle"),
+                         "1_z_mod_flashforge_creator_5_pro")
+        self.assertEqual(osp.default_pa_key(""), "printer")
+
+    def test_key_rule(self):
+        self.assertTrue(osp.valid_pa_key("c5"))
+        self.assertFalse(osp.valid_pa_key("C5"))
+        self.assertFalse(osp.valid_pa_key("c-5"))
+        self.assertFalse(osp.valid_pa_key(""))
+        self.assertLessEqual(len(osp.pa_field("x" * 40)), 64)  # Spoolman's key limit
+
+    def test_head_values_skip_unmeasured(self):
+        variables = {"pa_t0": 0.0317, "pa_t0_spool": 3, "pa_t1": 99.0, "pa_t2": 0.035, "pa_t3": None,
+                     "pa_t9_spool": 4, "print_autopa": 1}
+        self.assertEqual(osp.head_pa_values(variables), {0: (0.0317, 3), 2: (0.035, None)})
+
+    def test_plan_uses_recorded_spool_then_lane(self):
+        heads = {0: (0.0317, 3), 2: (0.035, None), 3: (0.03, 13)}
+        lanes = {0: 3, 2: 5, 3: 7}
+        spools = {3: spool(3, 30, "PLA Rosehip", {"pa_c5": "0.0317"}), 5: spool(5, 50, "PLA+ 2.0 Black"),
+                  13: spool(13, 130, "PLA+ 2.0 White"), 7: spool(7, 70, "PLA Blue")}
+        rows = {r["head"]: r for r in osp.plan_printer_pa(heads, lanes, spools, "pa_c5")}
+        self.assertFalse(rows[0]["changes"])  # already in Spoolman
+        self.assertEqual(rows[2]["filament_id"], 50)
+        self.assertIn("from the lane now", rows[2]["status"])
+        self.assertEqual(rows[3]["filament_id"], 130)  # the spool it was measured with, not the lane's
+        self.assertIn("no longer in this lane", rows[3]["status"])
+        self.assertTrue(rows[3]["changes"])
+
+    def test_plan_same_filament_writes_the_mean(self):
+        heads = {0: (0.03, 3), 1: (0.034, 4)}
+        spools = {3: spool(3, 30, "PLA Red"), 4: spool(4, 30, "PLA Red")}
+        rows = osp.plan_printer_pa(heads, {0: 3, 1: 4}, spools, "pa_c5")
+        self.assertEqual([r["write"] for r in rows], [0.032, 0.032])
+        self.assertIn("mean 0.032", rows[0]["status"])
+
+    def test_plan_unknown_spool(self):
+        rows = osp.plan_printer_pa({1: (0.03, None)}, {}, {}, "pa_c5")
+        self.assertIsNone(rows[0]["filament_id"])
+        self.assertEqual(rows[0]["status"], "No spool known for this head")
+
+    def test_slot_changes(self):
+        fil = {"extra": {"pa_c5": "0.0283", "pa_u1": "0.04"}}
+        self.assertEqual(osp.slot_pa_changes(fil, "pa_c5"),
+                         {"enable_pressure_advance": "1", "pressure_advance": "0.0283"})
+        self.assertEqual(osp.slot_pa_changes(fil, ""), {})
+        self.assertEqual(osp.slot_pa_changes(fil, "pa_ad5x1"), {})
+
+    def test_sync_goes_on_after_a_refused_slot(self):
+        class FakeMoonraker:
+            def lane_data(self):
+                return {"T0": {"lane": "0", "spool_id": 3}, "T3": {"lane": "3", "spool_id": 13}}
+
+            def spoolman(self, path, *args, **kwargs):
+                fil = {"3": {"name": "PLA+ 2.0 Black", "extra": {"pa_c5": "0.0333"}},
+                       "13": {"name": "HS PLA+ 2.0 Red", "extra": {}}}[path.rsplit("/", 1)[1]]
+                return {"filament": dict(fil, vendor={"name": "Sunlu"}, material="PLA")}
+        calls = []
+
+        def update(slot, name, changes):
+            calls.append((slot, name, changes))
+            if slot == 1:
+                raise ValueError('The filament name "Sunlu PLA+ 2.0" is ambiguous in the filament preset selector')
+        old = osp.update_slot, osp.set_slot_color
+        osp.update_slot, osp.set_slot_color = update, lambda slot, color: False
+        try:
+            snap = {"slots": ["Generic PLA"] * 4, "candidates": CANDIDATES, "pa_field": "pa_c5"}
+            rows = osp.sync_slots(FakeMoonraker(), snap)
+        finally:
+            osp.update_slot, osp.set_slot_color = old
+        self.assertTrue(rows[0]["status"].startswith("OrcaSlicer refused"))
+        self.assertIn("rename yours", rows[0]["status"])
+        self.assertEqual(rows[1]["status"], "Selected (name match)")
+        self.assertEqual(calls[0][2], {"enable_pressure_advance": "1", "pressure_advance": "0.0333"})
+        self.assertEqual([c[0] for c in calls], [1, 4])
+
+    def test_with_pa(self):
+        settings = {osp.PA_KEYS: {"10.0.1.107": "c5"}, osp.PA_APPLY_KEY: True}
+        snap = osp.with_pa({"print_host": "10.0.1.107", "printer": "Flashforge Creator 5 Pro 0.4 nozzle"}, settings)
+        self.assertEqual((snap["pa_key"], snap["pa_field"]), ("c5", "pa_c5"))
+        settings[osp.PA_APPLY_KEY] = False
+        snap = osp.with_pa({"print_host": "10.0.1.173", "printer": "Snapmaker U1 (0.4 nozzle)"}, settings)
+        self.assertEqual((snap["pa_key"], snap["pa_field"]), ("snapmaker_u1", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

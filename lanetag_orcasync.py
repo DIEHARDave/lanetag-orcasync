@@ -57,6 +57,7 @@ import html
 import urllib.error
 import urllib.parse
 import urllib.request
+import webbrowser
 from collections import Counter
 
 try:
@@ -836,6 +837,131 @@ def apply_to_preset_file(path, changes, info_path=None):
             stream.write(info)
 
 
+# Pressure advance per printer. Each Spoolman filament can hold one value per printer, in the extra
+# field "pa_<printer key>" (pa_c5, pa_u1 …): pressure advance depends on the printer's extruder and
+# nozzle, so one orca_pressure_advance cannot fit them all. "Read printer PA" takes the values the
+# printer measured per head; Sync slots puts the selected printer's value into each slot's preset
+# (an unsaved edit), so the G-code carries it and the printer's own calibration can stay off.
+
+PA_FIELD_PREFIX = "pa_"
+PA_HEAD_VAR = re.compile(r"^pa_t(\d+)$")
+PA_KEY_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+PA_KEYS = "pa_keys"  # settings: {print_host: printer key}
+PA_APPLY_KEY = "apply_printer_pa"
+NOZZLE_SUFFIX_RE = re.compile(r"\s*\(?\d+(\.\d+)?\s*mm\s*nozzle\)?\s*$|\s*\(?\d+(\.\d+)?\s*nozzle\)?\s*$", re.IGNORECASE)
+
+
+def default_pa_key(printer_label):
+    """A printer key from the printer preset's name: "Flashforge Creator 5 Pro 0.4 nozzle" ->
+    "flashforge_creator_5_pro". Set your own short one (c5, u1 …) on the LaneTag page."""
+    # OrcaSlicer marks a modified preset with "*" (label "* 1 - Z-Mod - Flashforge …"); a physical
+    # printer's label is "<printer> * <preset>", whose first part names it best.
+    parts = [p.strip() for p in (printer_label or "").split("*") if p.strip()]
+    name = NOZZLE_SUFFIX_RE.sub("", parts[0] if parts else "")
+    key = re.sub(r"[^a-z0-9]+", "_", name.casefold()).strip("_")[:40].rstrip("_")
+    return key or "printer"
+
+
+def valid_pa_key(key):
+    return bool(PA_KEY_RE.match(key or ""))
+
+
+def pa_field(key):
+    return PA_FIELD_PREFIX + key
+
+
+def head_pa_values(variables):
+    """{head: (value, spool id or None)} from Klipper's save_variables: pa_t<head> is the last value
+    the printer measured for that head, pa_t<head>_spool the spool it had then (0 or missing: unknown)."""
+    heads = {}
+    for name, value in (variables or {}).items():
+        match = PA_HEAD_VAR.match(name)
+        if not match or isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if not 0 <= value < 10:
+            continue  # the stock firmware's 99 means "not measured"
+        spool = variables.get(name + "_spool")
+        heads[int(match.group(1))] = (float(value), spool if isinstance(spool, int) and spool > 0 else None)
+    return heads
+
+
+def plan_printer_pa(heads, lane_spools, spools, field):
+    """Rows for "Read printer PA", one per measured head.
+
+    heads: head_pa_values(); lane_spools: {head: spool id now in that lane}; spools: {spool id: Spoolman
+    spool}. A head whose spool is not recorded uses the spool in its lane now. Two heads with the same
+    filament are written as their mean."""
+    rows = []
+    for head, (value, spool_id) in sorted(heads.items()):
+        row = {"head": head, "value": round(value, 4), "spool": None, "filament_id": None, "filament": "",
+               "current": None, "status": ""}
+        rows.append(row)
+        recorded = spool_id is not None
+        spool_id = spool_id if recorded else lane_spools.get(head)
+        if spool_id is None:
+            row["status"] = "No spool known for this head"
+            continue
+        spool = spools.get(spool_id)
+        if not spool:
+            row["status"] = "Spool #%d is not in Spoolman" % spool_id
+            continue
+        fil = spool.get("filament") or {}
+        row.update(spool=spool_id, filament_id=fil.get("id"), filament=filament_label(fil),
+                   current=setting_from_spoolman("float", (fil.get("extra") or {}).get(field)))
+        notes = []
+        if not recorded:
+            notes.append("spool from the lane now (the printer did not record one)")
+        elif lane_spools.get(head) != spool_id:
+            notes.append("measured with spool #%d, no longer in this lane" % spool_id)
+        row["status"] = "; ".join(notes)
+    by_filament = {}
+    for row in rows:
+        if row["filament_id"] is not None:
+            by_filament.setdefault(row["filament_id"], []).append(row)
+    for group in by_filament.values():
+        mean = round(sum(r["value"] for r in group) / len(group), 4)
+        for row in group:
+            row["write"] = mean
+            if len(group) > 1:
+                row["status"] = "; ".join(p for p in (row["status"], "same filament as head(s) %s: mean %s" % (
+                    ", ".join("T%d" % r["head"] for r in group if r is not row), _number_text(mean))) if p)
+            row["changes"] = not same_setting("float", mean, row["current"])
+    return rows
+
+
+def write_printer_pa(moonraker, key, items):
+    """Write {"filament_id", "value"} items into pa_<key>, creating the Spoolman field when missing.
+    Returns how many filaments were written."""
+    field = pa_field(key)
+    fields = moonraker.spoolman("/v1/field/filament") or []
+    if not any(f.get("key") == field for f in fields):
+        moonraker.spoolman("/v1/field/filament/" + field, "POST",
+                           {"name": "PA: %s" % key, "field_type": "float", "order": 200})
+    values = {}
+    for item in items:
+        fil_id, value = item.get("filament_id"), item.get("value")
+        if isinstance(fil_id, int) and isinstance(value, (int, float)) and 0 <= value < 10:
+            values[fil_id] = float(value)
+    for fil_id, value in values.items():
+        # Spoolman merges extra: only this printer's field changes.
+        moonraker.spoolman("/v1/filament/%d" % fil_id, "PATCH", {"extra": {field: setting_to_spoolman("float", value)}})
+    return len(values)
+
+
+def read_printer_pa(moonraker, key):
+    status = moonraker.query("save_variables")
+    variables = ((status.get("save_variables") or {}).get("variables")) or {}
+    heads = head_pa_values(variables)
+    lane_spools = {slot - 1: spool for slot, spool, _m, _c in lanes_from_lane_data(moonraker.lane_data())
+                   if spool is not None}
+    spools = {}
+    for _value, spool_id in heads.values():
+        for wanted in (spool_id,) + tuple(lane_spools.values()):
+            if wanted is not None and wanted not in spools:
+                spools[wanted] = moonraker.spoolman("/v1/spool/%d" % wanted, missing_ok=True)
+    return plan_printer_pa(heads, lane_spools, spools, pa_field(key))
+
+
 # Moonraker and Spoolman
 
 MOONRAKER_PORT = 7125
@@ -915,12 +1041,19 @@ class Moonraker:
         return self._request("/server/database/item?namespace=lane_data", missing={}).get(
             "result", {}).get("value") or {}
 
-    def spoolman(self, path, method="GET", body=None):
+    def query(self, *objects):
+        """Klipper status of the named printer objects ({} for one Klipper doesn't have)."""
+        path = "/printer/objects/query?" + "&".join(urllib.parse.quote(o) for o in objects)
+        return self._request(path).get("result", {}).get("status") or {}
+
+    def spoolman(self, path, method="GET", body=None, missing_ok=False):
         request = {"use_v2_response": True, "request_method": method, "path": path}
         if body is not None:
             request["body"] = body
         result = self._request("/server/spoolman/proxy", request).get("result") or {}
         if result.get("error"):
+            if missing_ok:
+                return None
             raise RuntimeError("Spoolman: %s" % (result["error"].get("message") if isinstance(result["error"], dict)
                                                  else result["error"]))
         return result.get("response")
@@ -1015,11 +1148,33 @@ def replaceable_after_orca_sync(current, cand, systems, others):
     return bool(current_id) and current_id == preset_filament_id(cand["name"], systems, others)
 
 
+def slot_pa_changes(fil, field):
+    """{Orca key: serialized value} that give a slot this printer's pressure advance for the
+    filament, from its pa_<printer> field; {} when it has none."""
+    if not field:
+        return {}
+    value = setting_from_spoolman("float", (fil.get("extra") or {}).get(field))
+    if value is None or not 0 <= value < 10:
+        return {}
+    return {"enable_pressure_advance": "1", "pressure_advance": _number_text(value)}
+
+
+def update_slot(slot, preset_name, changes):
+    """Select preset_name for a slot (None: keep the slot's preset) and stage changes on it, as one
+    unsaved edit."""
+    transaction = orca.host.preset.filament.begin_update(slot, preset_name or "")
+    for key, value in changes.items():
+        transaction.set(key, value)
+    transaction.commit()
+
+
 def sync_slots(moonraker, snap, keep=None):
     """Select a preset per lane; returns one report row per lane.
 
     keep(current preset name, candidate) -> True leaves that slot's preset as it is.
+    snap["pa_field"] (pa_<printer key>, or empty) also sets each slot's pressure advance.
     """
+    field = snap.get("pa_field") or ""
     rows = []
     slots = snap["slots"]
     for slot, spool_id, lane_material, lane_color in lanes_from_lane_data(moonraker.lane_data()):
@@ -1051,18 +1206,36 @@ def sync_slots(moonraker, snap, keep=None):
         if slot > len(slots):
             row["status"] = "Orca has only %d filament slots; run Orca's sync first" % len(slots)
             continue
-        if slots[slot - 1] == cand["name"]:
-            row["status"] = "Already set (%s)" % how
-        elif keep is not None and keep(slots[slot - 1], cand):
-            row["status"] = "Kept %s" % base_name(slots[slot - 1])
-            continue
-        else:
-            orca.host.preset.filament.begin_update(slot, cand["name"]).commit()
-            row["status"] = "Selected (%s)" % how
-        # Selecting a preset gives the slot that preset's default color; put the spool's back.
-        if set_slot_color(slot, lane_color or normalize_color(fil.get("color_hex"))):
-            row["status"] += ", color set"
+        try:
+            sync_slot(row, slot, slots, cand, how, fil, lane_color, slot_pa_changes(fil, field), keep)
+        except Exception as error:  # OrcaSlicer refused this slot; the others still sync
+            row["status"] = "OrcaSlicer refused: %s" % error
+            if "ambiguous" in str(error):
+                row["status"] += (" (your preset and a built-in one show the same name: rename yours, or hide the"
+                                  " built-in one in the filament selection)")
     return rows
+
+
+def sync_slot(row, slot, slots, cand, how, fil, lane_color, pa, keep):
+    """Select cand for one slot (and its pressure advance); fills row["status"]."""
+    pa_note = ", PA %s" % pa["pressure_advance"] if pa else ""
+    # The run after OrcaSlicer's Sync (keep given) follows every filament selection, so it only
+    # touches the slots it selects; Sync slots sets the pressure advance of every slot.
+    if slots[slot - 1] == cand["name"]:
+        if pa and keep is None:
+            update_slot(slot, None, pa)
+            row["status"] = "Already set (%s)%s" % (how, pa_note)
+        else:
+            row["status"] = "Already set (%s)" % how
+    elif keep is not None and keep(slots[slot - 1], cand):
+        row["status"] = "Kept %s" % base_name(slots[slot - 1])
+        return
+    else:
+        update_slot(slot, cand["name"], pa)
+        row["status"] = "Selected (%s)%s" % (how, pa_note)
+    # Selecting a preset gives the slot that preset's default color; put the spool's back.
+    if set_slot_color(slot, lane_color or normalize_color(fil.get("color_hex"))):
+        row["status"] += ", color set"
 
 
 ID_FIELD = "orca_filament_id"
@@ -1274,6 +1447,13 @@ th { font-weight: 600; font-size: 12px; opacity: .8; }
 .logo svg { display: block; width: 100%; max-width: 440px; height: auto; margin: 0 0 4px -6px; }
 /* The wordmark's "Lane" follows OrcaSlicer's text color, so the logo reads on light and dark themes. */
 .logo #word-lane { fill: var(--orca-fg, #243241); }
+.family { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin: 8px 0 20px; }
+.fam { display: block; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; color: inherit;
+       text-decoration: none; }
+.fam:hover { border-color: var(--a); }
+.fam svg { display: block; width: 100%; max-width: 240px; height: auto; margin: 0 0 4px -4px; }
+.fam span { display: block; opacity: .75; font-size: 12px; }
+.fam [id$="-word-lane"] { fill: var(--orca-fg, #243241); }
 </style></head><body>
 <div class="logo"><!--LOGO--></div>
 <h2>Sync</h2>
@@ -1285,6 +1465,20 @@ in the printer preset. Run OrcaSlicer's own Sync first when the number of lanes 
 <div class="row"><button id="sync">Sync slots now</button></div>
 <table id="syncTable" hidden><thead><tr><th>Slot</th><th>Spool</th><th>Preset</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="syncStatus"></div>
+
+<h2>Pressure advance per printer</h2>
+<p class="note">Keeps one pressure advance per printer on each Spoolman filament, in the field pa_&lt;printer key&gt;.
+<b>Read printer PA</b> takes the values the printer last measured per head (its save_variables pa_t0, pa_t1 …, with
+the spool each head had then). With the box below ticked, Sync slots sets each slot's pressure advance from this
+printer's value, as an unsaved preset edit, so the printer's own calibration can stay off.</p>
+<div class="row"><label>Printer key <input type="text" id="paKey" style="width:160px;min-width:0"></label>
+  <span class="dim" id="paField"></span></div>
+<label class="row"><input type="checkbox" id="paApply"> Sync slots sets pressure advance from pa_&lt;printer key&gt;</label>
+<div class="row"><button id="paRead">Read printer PA</button>
+  <button id="paWrite" disabled>Write selected to Spoolman</button></div>
+<table id="paTable" hidden><thead><tr><th></th><th>Head</th><th>Spoolman filament</th><th>Measured</th>
+  <th>In Spoolman</th><th>Note</th></tr></thead><tbody></tbody></table>
+<div class="status" id="paStatus"></div>
 
 <h2>Filament settings ↔ Spoolman</h2>
 <p class="note">Copies the settings your presets set themselves (temperatures, flow ratio, pressure advance, max volumetric
@@ -1321,17 +1515,21 @@ is left unticked. Matches use the presets of the printer selected now.</p>
   <label><input type="checkbox" id="hideGeneric" checked> Hide shared Generic ids</label></div>
 <table id="idTable" hidden><thead><tr><th></th><th>Spoolman filament</th><th>Preset</th><th>Id</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="idStatus"></div>
+
+<h2>More LaneTag</h2>
+<div class="family"><!--FAMILY--></div>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Each command reports in its own section.
 const SECTION = {sync: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
-                 settings_scan: 'settingsStatus', settings_apply: 'settingsStatus'};
-let missing = [], ids = [], settingsRows = [], settingsDir = '', busy = false, last = 'sync';
+                 settings_scan: 'settingsStatus', settings_apply: 'settingsStatus', pa_read: 'paStatus', pa_write: 'paStatus'};
+let missing = [], ids = [], settingsRows = [], settingsDir = '', paRows = [], busy = false, last = 'sync';
 function setBusy(value) {
   busy = value;
-  ['sync', 'scan', 'scanIds', 'findPush', 'findPull'].forEach(id => $(id).disabled = value);
+  ['sync', 'scan', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
+  $('paWrite').disabled = value || !paRows.some(r => r.filament_id != null);
   $('applySettings').disabled = value || !settingsRows.some(settingsChanges);
   $('create').disabled = value || !missing.length;
   $('writeIds').disabled = value || !ids.some(r => r.filament_id && r.filament_id !== r.current);
@@ -1385,6 +1583,28 @@ $('create').onclick = () => {
   });
   if (items.length) send('create', {items});
 };
+function showPaKey(key) { $('paField').textContent = key ? '→ Spoolman field pa_' + key : ''; }
+$('paKey').onchange = () => orca.postMessage({command: 'save_pa_key', value: $('paKey').value});
+$('paApply').onchange = () => orca.postMessage({command: 'save_pa_apply', value: $('paApply').checked});
+$('paRead').onclick = () => send('pa_read');
+$('paWrite').onclick = () => {
+  const items = [];
+  document.querySelectorAll('#paTable tbody tr[data-i]').forEach(tr => {
+    const box = tr.querySelector('input[type=checkbox]'), r = paRows[Number(tr.dataset.i)];
+    if (box && box.checked) items.push({filament_id: r.filament_id, value: r.write});
+  });
+  if (items.length) send('pa_write', {items});
+};
+function renderPa(rows) {
+  paRows = rows;
+  $('paTable').hidden = false;
+  $('paTable').tBodies[0].innerHTML = rows.map((r, i) => '<tr data-i="' + i + '"><td>' +
+    (r.filament_id != null ? '<input type="checkbox"' + (r.changes ? ' checked' : '') + '>' : '') + '</td><td>T' + r.head +
+    '</td><td>' + esc(r.filament || '—') + (r.spool ? ' <span class="dim">#' + r.spool + '</span>' : '') + '</td><td>' + r.value +
+    '</td><td>' + (r.current == null ? '<span class="dim">—</span>' : esc(r.current)) + '</td><td class="dim">' +
+    esc(r.status || (r.changes ? '' : 'up to date')) + '</td></tr>').join('') ||
+    '<tr><td colspan="6" class="dim">No measured heads</td></tr>';
+}
 $('scanIds').onclick = () => send('scan_ids');
 $('writeIds').onclick = () => {
   const items = [];
@@ -1426,11 +1646,21 @@ function renderIds(rows) {
     '<tr><td colspan="5" class="dim">No Spoolman filaments</td></tr>';
 }
 $('hideGeneric').onchange = () => { if (ids.length) renderIds(ids); };
+// A link would replace this page in OrcaSlicer's tab: the plugin opens it in the system browser.
+document.querySelectorAll('.fam').forEach(a => a.onclick = e => {
+  e.preventDefault(); orca.postMessage({command: 'open_url', url: a.dataset.url});
+});
 orca.onMessage(m => {
   if (!m) return;
   if (m.printer !== undefined) $('printer').textContent = m.printer;
   if (m.auto !== undefined) $('auto').checked = m.auto;
   if (m.settings_auto !== undefined) $('settingsAuto').value = m.settings_auto;
+  if (m.pa_apply !== undefined) $('paApply').checked = m.pa_apply;
+  if (m.pa_key !== undefined) {
+    if (document.activeElement !== $('paKey')) $('paKey').value = m.pa_key;
+    showPaKey(m.pa_key);
+  }
+  if (m.pa_saved) { status('paStatus', m.message); return; }
   if (m.settings_auto_result) { status('settingsStatus', m.error || m.message, !!m.error); return; }
   if (m.after_sync) {  // a run after OrcaSlicer's Sync, not a reply to this page
     if (m.sync) renderSync(m.sync);
@@ -1442,6 +1672,7 @@ orca.onMessage(m => {
   if (m.missing) renderMissing(m.missing);
   if (m.ids) renderIds(m.ids);
   if (m.settings_rows) renderSettings(m.settings_rows, m.settings_direction);
+  if (m.pa_rows) renderPa(m.pa_rows);
   setBusy(false);
   if (m.message !== undefined || m.error)
     status(m.settings_rows ? 'settingsStatus' : SECTION[last] || 'syncStatus', m.error || m.message, !!m.error);
@@ -1917,8 +2148,384 @@ printer preset's connection settings.</p>
 projects; not affiliated with either.</p>
 </body></html>"""
 
-PAGE = PAGE.replace("<!--LOGO-->", LOGO_SVG)
-ABOUT_PAGE = ABOUT_PAGE.replace("<!--LOGO-->", LOGO_SVG).replace("<!--VERSION-->", PLUGIN_VERSION)
+# The other LaneTag projects, linked at the bottom of the LaneTag page. A click opens the link in the
+# system browser (open_url): a page link would replace the plugin's page in OrcaSlicer's tab.
+FAMILY = [
+    ("lanetag", "LaneTag", "https://github.com/DIEHARDave/LaneTag",
+     "ESP32 Wi-Fi NFC/RFID filament tag reader for 3D printers (PN532, RC522, PN5180)."),
+    ("lanetag-usb", "LaneTag USB", "https://github.com/DIEHARDave/lanetag-nfc",
+     "NFC/RFID filament tags with a USB reader on the printer: Flashforge on Zmod and Kiln OS, FLSUN T1 and "
+     "any other Klipper printer with Moonraker."),
+    ("lanetag-usb-bridge", "LaneTag USB bridge", "https://github.com/DIEHARDave/lanetag-usb-bridge",
+     "Firmware that puts a PN532, RC522 or PN5180 reader on USB as a driverless PN532 serial device."),
+]
+FAMILY_URLS = {url for _key, _name, url, _text in FAMILY}
+
+# BEGIN FAMILY_LOGOS (generated by docs/logo/family_logos.py)
+FAMILY_LOGOS = {
+    "lanetag": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1018 400" width="1018" height="400">
+<g id="spool">
+<ellipse cx="292" cy="194" rx="112" ry="150" id="back-flange" fill="#243241" stroke="#1b2632" stroke-width="3"/>
+<path id="filament" d="M213.01 70.72L280.21 65.68A96.32 129 0 0 1 290.99 323.28L223.79 328.32A96.32 129 0 0 1 213.01 70.72Z" fill="#f28a1e" stroke="#1b2632" stroke-width="3" stroke-linejoin="round"/>
+<g id="filament-coils" fill="none" stroke="#c9650f" stroke-width="2.5" stroke-linecap="round">
+<path d="M229.08 69.52A96.32 129 0 0 1 239.86 327.11"/>
+<path d="M239.31 68.75A96.32 129 0 0 1 250.08 326.35"/>
+<path d="M249.54 67.98A96.32 129 0 0 1 260.31 325.58"/>
+<path d="M259.76 67.22A96.32 129 0 0 1 270.53 324.81"/>
+<path d="M269.99 66.45A96.32 129 0 0 1 280.76 324.05"/>
+</g>
+<ellipse cx="212" cy="200" rx="112" ry="150" id="front-rim" fill="#53697f" stroke="#1b2632" stroke-width="3" transform="translate(11 -1)"/>
+<ellipse cx="212" cy="200" rx="112" ry="150" id="front-face" fill="#3a4e63" stroke="#1b2632" stroke-width="3"/>
+<g id="windows">
+<clipPath id="lt-win0"><path d="M242.1 94.97A84 112.5 0 0 0 181.9 94.97L195.95 143.99A44.8 60 0 0 1 228.05 143.99Z"/></clipPath>
+<path d="M242.1 94.97A84 112.5 0 0 0 181.9 94.97L195.95 143.99A44.8 60 0 0 1 228.05 143.99Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
+<g clip-path="url(#lt-win0)">
+<path d="M242.1 94.97A84 112.5 0 0 0 181.9 94.97L195.95 143.99A44.8 60 0 0 1 228.05 143.99Z" fill="#f28a1e" transform="translate(7 -0.5)"/>
+<path d="M191 134.55A56 75 0 0 1 247 134.55" fill="none" stroke="#c9650f" stroke-width="2.5"/>
+<path d="M184.28 118.96A69.44 93 0 0 1 253.72 118.96" fill="none" stroke="#c9650f" stroke-width="2.5"/>
+</g>
+<path d="M242.1 94.97A84 112.5 0 0 0 181.9 94.97L195.95 143.99A44.8 60 0 0 1 228.05 143.99Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
+<clipPath id="lt-win1"><path d="M290.42 240.32A84 112.5 0 0 0 290.42 159.68L253.82 178.5A44.8 60 0 0 1 253.82 221.5Z"/></clipPath>
+<path d="M290.42 240.32A84 112.5 0 0 0 290.42 159.68L253.82 178.5A44.8 60 0 0 1 253.82 221.5Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
+<g clip-path="url(#lt-win1)">
+<path d="M290.42 240.32A84 112.5 0 0 0 290.42 159.68L253.82 178.5A44.8 60 0 0 1 253.82 221.5Z" fill="#f28a1e" transform="translate(7 -0.5)"/>
+<path d="M267.5 162A56 75 0 0 1 267.5 237" fill="none" stroke="#c9650f" stroke-width="2.5"/>
+<path d="M279.14 153A69.44 93 0 0 1 279.14 246" fill="none" stroke="#c9650f" stroke-width="2.5"/>
+</g>
+<path d="M290.42 240.32A84 112.5 0 0 0 290.42 159.68L253.82 178.5A44.8 60 0 0 1 253.82 221.5Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
+<clipPath id="lt-win2"><path d="M181.9 305.03A84 112.5 0 0 0 242.1 305.03L228.05 256.01A44.8 60 0 0 1 195.95 256.01Z"/></clipPath>
+<path d="M181.9 305.03A84 112.5 0 0 0 242.1 305.03L228.05 256.01A44.8 60 0 0 1 195.95 256.01Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
+<g clip-path="url(#lt-win2)">
+<path d="M181.9 305.03A84 112.5 0 0 0 242.1 305.03L228.05 256.01A44.8 60 0 0 1 195.95 256.01Z" fill="#f28a1e" transform="translate(7 -0.5)"/>
+<path d="M247 264.45A56 75 0 0 1 191 264.45" fill="none" stroke="#c9650f" stroke-width="2.5"/>
+<path d="M253.72 280.04A69.44 93 0 0 1 184.28 280.04" fill="none" stroke="#c9650f" stroke-width="2.5"/>
+</g>
+<path d="M181.9 305.03A84 112.5 0 0 0 242.1 305.03L228.05 256.01A44.8 60 0 0 1 195.95 256.01Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
+<clipPath id="lt-win3"><path d="M133.58 159.68A84 112.5 0 0 0 133.58 240.32L170.18 221.5A44.8 60 0 0 1 170.18 178.5Z"/></clipPath>
+<path d="M133.58 159.68A84 112.5 0 0 0 133.58 240.32L170.18 221.5A44.8 60 0 0 1 170.18 178.5Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
+<g clip-path="url(#lt-win3)">
+<path d="M133.58 159.68A84 112.5 0 0 0 133.58 240.32L170.18 221.5A44.8 60 0 0 1 170.18 178.5Z" fill="#f28a1e" transform="translate(7 -0.5)"/>
+<path d="M170.5 237A56 75 0 0 1 170.5 162" fill="none" stroke="#c9650f" stroke-width="2.5"/>
+<path d="M158.86 246A69.44 93 0 0 1 158.86 153" fill="none" stroke="#c9650f" stroke-width="2.5"/>
+</g>
+<path d="M133.58 159.68A84 112.5 0 0 0 133.58 240.32L170.18 221.5A44.8 60 0 0 1 170.18 178.5Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
+</g>
+<clipPath id="lt-bore"><ellipse cx="212" cy="200" rx="22.4" ry="30" /></clipPath>
+<g id="bore">
+<ellipse cx="212" cy="200" rx="22.4" ry="30" fill="#53697f"/>
+<g clip-path="url(#lt-bore)"><ellipse cx="224" cy="199" rx="22.4" ry="30" fill="#141c25"/></g>
+<ellipse cx="212" cy="200" rx="22.4" ry="30" fill="none" stroke="#1b2632" stroke-width="3"/>
+</g>
+<g id="nfc-sticker">
+<ellipse cx="164.48" cy="136.36" rx="21.28" ry="28.5" fill="#ffffff" stroke="#1b2632" stroke-width="2.5"/>
+<g id="tag-waves" transform="translate(164.48 136.36) scale(17.02 22.8)" fill="none" stroke="#1e88e5" stroke-width="0.13" stroke-linecap="round">
+<circle r="0.13" fill="#1e88e5" stroke="none"/>
+<path d="M-0.25 -0.28A0.38 0.38 0 0 0 -0.25 0.28M0.25 -0.28A0.38 0.38 0 0 1 0.25 0.28"/>
+<path d="M-0.44 -0.49A0.66 0.66 0 0 0 -0.44 0.49M0.44 -0.49A0.66 0.66 0 0 1 0.44 0.49"/>
+<path d="M-0.63 -0.7A0.94 0.94 0 0 0 -0.63 0.7M0.63 -0.7A0.94 0.94 0 0 1 0.63 0.7"/>
+</g>
+</g>
+</g>
+<g id="hardware">
+<g id="cable" fill="none" stroke-linecap="round"><path d="M83.19 161.36C79.19 201.36 47.43 215.53 81.43 255.53" stroke="#1b2632" stroke-width="10"/><path d="M83.19 161.36C79.19 201.36 47.43 215.53 81.43 255.53" stroke="#c8d0d8" stroke-width="5"/></g>
+<g id="esp32" transform="rotate(5 108 296)">
+<rect x="70" y="244" width="76" height="104" rx="8" fill="#243241" stroke="#1b2632" stroke-width="3"/>
+<path d="M90 268V256H99V266H108V256H117V266H126V256" fill="none" stroke="#c8d0d8" stroke-width="2.5" stroke-linejoin="round"/>
+<rect x="86" y="274" width="44" height="40" rx="3" fill="#c8d0d8" stroke="#1b2632" stroke-width="2"/>
+<circle cx="78" cy="258" r="2.6" fill="#c8d0d8"/>
+<circle cx="138" cy="258" r="2.6" fill="#c8d0d8"/>
+<circle cx="78" cy="272" r="2.6" fill="#c8d0d8"/>
+<circle cx="138" cy="272" r="2.6" fill="#c8d0d8"/>
+<circle cx="78" cy="286" r="2.6" fill="#c8d0d8"/>
+<circle cx="138" cy="286" r="2.6" fill="#c8d0d8"/>
+<circle cx="78" cy="300" r="2.6" fill="#c8d0d8"/>
+<circle cx="138" cy="300" r="2.6" fill="#c8d0d8"/>
+<circle cx="78" cy="314" r="2.6" fill="#c8d0d8"/>
+<circle cx="138" cy="314" r="2.6" fill="#c8d0d8"/>
+<circle cx="78" cy="328" r="2.6" fill="#c8d0d8"/>
+<circle cx="138" cy="328" r="2.6" fill="#c8d0d8"/>
+<rect x="97" y="336" width="22" height="9" rx="2" fill="#c8d0d8" stroke="#1b2632" stroke-width="2"/>
+</g>
+<g id="nfc-card" transform="rotate(-8 74 96)">
+<rect x="68" y="148" width="12" height="14" rx="2" fill="#1b2632"/>
+<rect x="18" y="40" width="112" height="112" rx="13" fill="#d93a2f" stroke="#1b2632" stroke-width="3"/>
+<circle cx="50" cy="74" r="22" fill="#ffffff" stroke="#1b2632" stroke-width="2.5"/>
+<g id="nfc-symbol" transform="translate(30.05 56) scale(0.15)" fill="none" stroke="#1e88e5" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+<path d="M32 148L42 84L118 150L126 86"/>
+<path d="M166 62A85 85 0 0 1 166 178"/>
+<path d="M206 32A120 120 0 0 1 206 208"/>
+</g>
+<g id="rfid-mark" fill="none" stroke="#ffffff" stroke-width="5.5">
+<path d="M98 98A14 14 0 0 1 112 84"/>
+<path d="M87 98A25 25 0 0 1 112 73"/>
+<path d="M76 98A36 36 0 0 1 112 62"/>
+</g>
+<circle cx="112" cy="98" r="5.5" fill="#ffffff"/>
+<path id="rfid-text" fill="#ffffff" d="M55.36 138 51.41 130.84H50.31V138H45.69V119.05H53.44Q55.68 119.05 57.26 119.83Q58.84 120.61 59.62 121.98Q60.41 123.34 60.41 125.01Q60.41 126.9 59.34 128.39Q58.27 129.87 56.19 130.49L60.57 138ZM50.31 127.58H53.17Q54.44 127.58 55.07 126.96Q55.71 126.34 55.71 125.2Q55.71 124.12 55.07 123.5Q54.44 122.88 53.17 122.88H50.31ZM75.63 119.05V122.75H67.91V126.74H73.69V130.33H67.91V138H63.29V119.05ZM82.68 119.05V138H78.06V119.05ZM103.07 128.52Q103.07 131.3 101.84 133.46Q100.61 135.62 98.35 136.81Q96.1 138 93.13 138H86.03V119.05H93.13Q96.13 119.05 98.37 120.23Q100.61 121.42 101.84 123.57Q103.07 125.72 103.07 128.52ZM98.37 128.52Q98.37 125.9 96.91 124.45Q95.45 122.99 92.83 122.99H90.65V134H92.83Q95.45 134 96.91 132.57Q98.37 131.14 98.37 128.52Z"/>
+</g>
+</g>
+<g id="wordmark" aria-label="LaneTag">
+<path id="word-lane" fill="#243241" d="M473.82 227.1H502.5V244H451.94V154.14H473.82ZM538.85 171.55Q546.4 171.55 552.1 174.62Q557.79 177.7 560.86 182.69V172.58H582.75V244H560.86V233.89Q557.66 238.88 551.97 241.95Q546.27 245.02 538.72 245.02Q530.02 245.02 522.85 240.48Q515.68 235.94 511.52 227.55Q507.36 219.17 507.36 208.16Q507.36 197.15 511.52 188.83Q515.68 180.51 522.85 176.03Q530.02 171.55 538.85 171.55ZM545.25 190.62Q538.72 190.62 534.18 195.3Q529.63 199.97 529.63 208.16Q529.63 216.35 534.18 221.15Q538.72 225.95 545.25 225.95Q551.78 225.95 556.32 221.22Q560.86 216.48 560.86 208.29Q560.86 200.1 556.32 195.36Q551.78 190.62 545.25 190.62ZM668.38 202.27V244H646.62V205.22Q646.62 198.05 642.91 194.08Q639.2 190.11 632.93 190.11Q626.66 190.11 622.94 194.08Q619.23 198.05 619.23 205.22V244H597.34V172.58H619.23V182.05Q622.56 177.31 628.19 174.56Q633.82 171.81 640.86 171.81Q653.41 171.81 660.9 179.94Q668.38 188.06 668.38 202.27ZM749.28 213.54H699.74Q700.26 220.19 704.03 223.71Q707.81 227.23 713.31 227.23Q721.5 227.23 724.7 220.32H748Q746.21 227.36 741.54 232.99Q736.86 238.62 729.82 241.82Q722.78 245.02 714.08 245.02Q703.58 245.02 695.39 240.54Q687.2 236.06 682.59 227.74Q677.98 219.42 677.98 208.29Q677.98 197.15 682.53 188.83Q687.07 180.51 695.26 176.03Q703.46 171.55 714.08 171.55Q724.45 171.55 732.51 175.9Q740.58 180.26 745.12 188.32Q749.66 196.38 749.66 207.14Q749.66 210.21 749.28 213.54ZM727.26 201.38Q727.26 195.74 723.42 192.42Q719.58 189.09 713.82 189.09Q708.32 189.09 704.54 192.29Q700.77 195.49 699.87 201.38Z"/>
+<path id="word-tag" fill="#f28a1e" d="M824.54 154.14V171.68H800.74V244H778.85V171.68H755.04V154.14ZM861.41 171.55Q868.96 171.55 874.66 174.62Q880.35 177.7 883.42 182.69V172.58H905.31V244H883.42V233.89Q880.22 238.88 874.53 241.95Q868.83 245.02 861.28 245.02Q852.58 245.02 845.41 240.48Q838.24 235.94 834.08 227.55Q829.92 219.17 829.92 208.16Q829.92 197.15 834.08 188.83Q838.24 180.51 845.41 176.03Q852.58 171.55 861.41 171.55ZM867.81 190.62Q861.28 190.62 856.74 195.3Q852.19 199.97 852.19 208.16Q852.19 216.35 856.74 221.15Q861.28 225.95 867.81 225.95Q874.34 225.95 878.88 221.22Q883.42 216.48 883.42 208.29Q883.42 200.1 878.88 195.36Q874.34 190.62 867.81 190.62ZM969.06 182.69V172.58H990.94V243.87Q990.94 253.73 987.04 261.73Q983.14 269.73 975.14 274.46Q967.14 279.2 955.23 279.2Q939.36 279.2 929.5 271.71Q919.65 264.22 918.24 251.42H939.87Q940.9 255.52 944.74 257.89Q948.58 260.26 954.21 260.26Q960.99 260.26 965.02 256.35Q969.06 252.45 969.06 243.87V233.76Q965.86 238.75 960.22 241.89Q954.59 245.02 947.04 245.02Q938.21 245.02 931.04 240.48Q923.87 235.94 919.71 227.55Q915.55 219.17 915.55 208.16Q915.55 197.15 919.71 188.83Q923.87 180.51 931.04 176.03Q938.21 171.55 947.04 171.55Q954.59 171.55 960.29 174.62Q965.98 177.7 969.06 182.69ZM953.44 190.62Q946.91 190.62 942.37 195.3Q937.82 199.97 937.82 208.16Q937.82 216.35 942.37 221.15Q946.91 225.95 953.44 225.95Q959.97 225.95 964.51 221.22Q969.06 216.48 969.06 208.29Q969.06 200.1 964.51 195.36Q959.97 190.62 953.44 190.62Z"/>
+</g>
+</svg>""",
+    "lanetag-usb": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1018 400" width="1018" height="400">
+<g id="spool">
+<ellipse cx="292" cy="194" rx="112" ry="150" id="back-flange" fill="#243241" stroke="#1b2632" stroke-width="3"/>
+<path id="filament" d="M213.01 70.72L280.21 65.68A96.32 129 0 0 1 290.99 323.28L223.79 328.32A96.32 129 0 0 1 213.01 70.72Z" fill="#14a3a3" stroke="#1b2632" stroke-width="3" stroke-linejoin="round"/>
+<g id="filament-coils" fill="none" stroke="#0b7676" stroke-width="2.5" stroke-linecap="round">
+<path d="M229.08 69.52A96.32 129 0 0 1 239.86 327.11"/>
+<path d="M239.31 68.75A96.32 129 0 0 1 250.08 326.35"/>
+<path d="M249.54 67.98A96.32 129 0 0 1 260.31 325.58"/>
+<path d="M259.76 67.22A96.32 129 0 0 1 270.53 324.81"/>
+<path d="M269.99 66.45A96.32 129 0 0 1 280.76 324.05"/>
+</g>
+<ellipse cx="212" cy="200" rx="112" ry="150" id="front-rim" fill="#53697f" stroke="#1b2632" stroke-width="3" transform="translate(11 -1)"/>
+<ellipse cx="212" cy="200" rx="112" ry="150" id="front-face" fill="#3a4e63" stroke="#1b2632" stroke-width="3"/>
+<g id="windows">
+<clipPath id="lt-win0"><path d="M242.1 94.97A84 112.5 0 0 0 181.9 94.97L195.95 143.99A44.8 60 0 0 1 228.05 143.99Z"/></clipPath>
+<path d="M242.1 94.97A84 112.5 0 0 0 181.9 94.97L195.95 143.99A44.8 60 0 0 1 228.05 143.99Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
+<g clip-path="url(#lt-win0)">
+<path d="M242.1 94.97A84 112.5 0 0 0 181.9 94.97L195.95 143.99A44.8 60 0 0 1 228.05 143.99Z" fill="#14a3a3" transform="translate(7 -0.5)"/>
+<path d="M191 134.55A56 75 0 0 1 247 134.55" fill="none" stroke="#0b7676" stroke-width="2.5"/>
+<path d="M184.28 118.96A69.44 93 0 0 1 253.72 118.96" fill="none" stroke="#0b7676" stroke-width="2.5"/>
+</g>
+<path d="M242.1 94.97A84 112.5 0 0 0 181.9 94.97L195.95 143.99A44.8 60 0 0 1 228.05 143.99Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
+<clipPath id="lt-win1"><path d="M290.42 240.32A84 112.5 0 0 0 290.42 159.68L253.82 178.5A44.8 60 0 0 1 253.82 221.5Z"/></clipPath>
+<path d="M290.42 240.32A84 112.5 0 0 0 290.42 159.68L253.82 178.5A44.8 60 0 0 1 253.82 221.5Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
+<g clip-path="url(#lt-win1)">
+<path d="M290.42 240.32A84 112.5 0 0 0 290.42 159.68L253.82 178.5A44.8 60 0 0 1 253.82 221.5Z" fill="#14a3a3" transform="translate(7 -0.5)"/>
+<path d="M267.5 162A56 75 0 0 1 267.5 237" fill="none" stroke="#0b7676" stroke-width="2.5"/>
+<path d="M279.14 153A69.44 93 0 0 1 279.14 246" fill="none" stroke="#0b7676" stroke-width="2.5"/>
+</g>
+<path d="M290.42 240.32A84 112.5 0 0 0 290.42 159.68L253.82 178.5A44.8 60 0 0 1 253.82 221.5Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
+<clipPath id="lt-win2"><path d="M181.9 305.03A84 112.5 0 0 0 242.1 305.03L228.05 256.01A44.8 60 0 0 1 195.95 256.01Z"/></clipPath>
+<path d="M181.9 305.03A84 112.5 0 0 0 242.1 305.03L228.05 256.01A44.8 60 0 0 1 195.95 256.01Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
+<g clip-path="url(#lt-win2)">
+<path d="M181.9 305.03A84 112.5 0 0 0 242.1 305.03L228.05 256.01A44.8 60 0 0 1 195.95 256.01Z" fill="#14a3a3" transform="translate(7 -0.5)"/>
+<path d="M247 264.45A56 75 0 0 1 191 264.45" fill="none" stroke="#0b7676" stroke-width="2.5"/>
+<path d="M253.72 280.04A69.44 93 0 0 1 184.28 280.04" fill="none" stroke="#0b7676" stroke-width="2.5"/>
+</g>
+<path d="M181.9 305.03A84 112.5 0 0 0 242.1 305.03L228.05 256.01A44.8 60 0 0 1 195.95 256.01Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
+<clipPath id="lt-win3"><path d="M133.58 159.68A84 112.5 0 0 0 133.58 240.32L170.18 221.5A44.8 60 0 0 1 170.18 178.5Z"/></clipPath>
+<path d="M133.58 159.68A84 112.5 0 0 0 133.58 240.32L170.18 221.5A44.8 60 0 0 1 170.18 178.5Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
+<g clip-path="url(#lt-win3)">
+<path d="M133.58 159.68A84 112.5 0 0 0 133.58 240.32L170.18 221.5A44.8 60 0 0 1 170.18 178.5Z" fill="#14a3a3" transform="translate(7 -0.5)"/>
+<path d="M170.5 237A56 75 0 0 1 170.5 162" fill="none" stroke="#0b7676" stroke-width="2.5"/>
+<path d="M158.86 246A69.44 93 0 0 1 158.86 153" fill="none" stroke="#0b7676" stroke-width="2.5"/>
+</g>
+<path d="M133.58 159.68A84 112.5 0 0 0 133.58 240.32L170.18 221.5A44.8 60 0 0 1 170.18 178.5Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
+</g>
+<clipPath id="lt-bore"><ellipse cx="212" cy="200" rx="22.4" ry="30" /></clipPath>
+<g id="bore">
+<ellipse cx="212" cy="200" rx="22.4" ry="30" fill="#53697f"/>
+<g clip-path="url(#lt-bore)"><ellipse cx="224" cy="199" rx="22.4" ry="30" fill="#141c25"/></g>
+<ellipse cx="212" cy="200" rx="22.4" ry="30" fill="none" stroke="#1b2632" stroke-width="3"/>
+</g>
+<g id="nfc-sticker">
+<ellipse cx="164.48" cy="136.36" rx="21.28" ry="28.5" fill="#ffffff" stroke="#1b2632" stroke-width="2.5"/>
+<g id="tag-waves" transform="translate(164.48 136.36) scale(17.02 22.8)" fill="none" stroke="#1e88e5" stroke-width="0.13" stroke-linecap="round">
+<circle r="0.13" fill="#1e88e5" stroke="none"/>
+<path d="M-0.25 -0.28A0.38 0.38 0 0 0 -0.25 0.28M0.25 -0.28A0.38 0.38 0 0 1 0.25 0.28"/>
+<path d="M-0.44 -0.49A0.66 0.66 0 0 0 -0.44 0.49M0.44 -0.49A0.66 0.66 0 0 1 0.44 0.49"/>
+<path d="M-0.63 -0.7A0.94 0.94 0 0 0 -0.63 0.7M0.63 -0.7A0.94 0.94 0 0 1 0.63 0.7"/>
+</g>
+</g>
+</g>
+<g id="hardware">
+<g id="cable" fill="none" stroke-linecap="round"><path d="M83.19 161.36C79.19 201.36 47.43 215.53 81.43 255.53" stroke="#1b2632" stroke-width="10"/><path d="M83.19 161.36C79.19 201.36 47.43 215.53 81.43 255.53" stroke="#c8d0d8" stroke-width="5"/></g>
+<g id="usb-plug" transform="rotate(4 81.43 255.53)">
+<rect x="72.43" y="241.53" width="18" height="16" rx="5" fill="#243241" stroke="#1b2632" stroke-width="3"/>
+<rect x="56.43" y="251.53" width="50" height="62" rx="10" fill="#243241" stroke="#1b2632" stroke-width="3"/>
+<g id="usb-symbol" fill="none" stroke="#c8d0d8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+<path d="M81.43 297.53V267.53"/>
+<path d="M81.43 290.53L70.43 281.53V275.53"/>
+<path d="M81.43 285.53L92.43 277.53V272.53"/>
+</g>
+<path d="M76.43 269.53L81.43 261.53L86.43 269.53Z" fill="#c8d0d8"/>
+<circle cx="70.43" cy="274.53" r="3.4" fill="#c8d0d8"/>
+<rect x="89.03" y="269.13" width="6.8" height="6.8" fill="#c8d0d8"/>
+<circle cx="81.43" cy="299.53" r="3.6" fill="#c8d0d8"/>
+<rect x="61.43" y="310.53" width="40" height="46" rx="3" fill="#c8d0d8" stroke="#1b2632" stroke-width="3"/>
+<rect x="68.43" y="318.53" width="9" height="7" rx="1" fill="#1b2632"/>
+<rect x="85.43" y="318.53" width="9" height="7" rx="1" fill="#1b2632"/>
+<rect x="66.43" y="332.53" width="30" height="16" rx="2" fill="#ffffff" stroke="#1b2632" stroke-width="2"/>
+</g>
+<g id="nfc-card" transform="rotate(-8 74 96)">
+<rect x="68" y="148" width="12" height="14" rx="2" fill="#1b2632"/>
+<rect x="18" y="40" width="112" height="112" rx="13" fill="#d93a2f" stroke="#1b2632" stroke-width="3"/>
+<circle cx="50" cy="74" r="22" fill="#ffffff" stroke="#1b2632" stroke-width="2.5"/>
+<g id="nfc-symbol" transform="translate(30.05 56) scale(0.15)" fill="none" stroke="#1e88e5" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+<path d="M32 148L42 84L118 150L126 86"/>
+<path d="M166 62A85 85 0 0 1 166 178"/>
+<path d="M206 32A120 120 0 0 1 206 208"/>
+</g>
+<g id="rfid-mark" fill="none" stroke="#ffffff" stroke-width="5.5">
+<path d="M98 98A14 14 0 0 1 112 84"/>
+<path d="M87 98A25 25 0 0 1 112 73"/>
+<path d="M76 98A36 36 0 0 1 112 62"/>
+</g>
+<circle cx="112" cy="98" r="5.5" fill="#ffffff"/>
+<path id="rfid-text" fill="#ffffff" d="M55.36 138 51.41 130.84H50.31V138H45.69V119.05H53.44Q55.68 119.05 57.26 119.83Q58.84 120.61 59.62 121.98Q60.41 123.34 60.41 125.01Q60.41 126.9 59.34 128.39Q58.27 129.87 56.19 130.49L60.57 138ZM50.31 127.58H53.17Q54.44 127.58 55.07 126.96Q55.71 126.34 55.71 125.2Q55.71 124.12 55.07 123.5Q54.44 122.88 53.17 122.88H50.31ZM75.63 119.05V122.75H67.91V126.74H73.69V130.33H67.91V138H63.29V119.05ZM82.68 119.05V138H78.06V119.05ZM103.07 128.52Q103.07 131.3 101.84 133.46Q100.61 135.62 98.35 136.81Q96.1 138 93.13 138H86.03V119.05H93.13Q96.13 119.05 98.37 120.23Q100.61 121.42 101.84 123.57Q103.07 125.72 103.07 128.52ZM98.37 128.52Q98.37 125.9 96.91 124.45Q95.45 122.99 92.83 122.99H90.65V134H92.83Q95.45 134 96.91 132.57Q98.37 131.14 98.37 128.52Z"/>
+</g>
+</g>
+<g id="wordmark" aria-label="LaneTag">
+<path id="word-lane" fill="#243241" d="M473.82 227.1H502.5V244H451.94V154.14H473.82ZM538.85 171.55Q546.4 171.55 552.1 174.62Q557.79 177.7 560.86 182.69V172.58H582.75V244H560.86V233.89Q557.66 238.88 551.97 241.95Q546.27 245.02 538.72 245.02Q530.02 245.02 522.85 240.48Q515.68 235.94 511.52 227.55Q507.36 219.17 507.36 208.16Q507.36 197.15 511.52 188.83Q515.68 180.51 522.85 176.03Q530.02 171.55 538.85 171.55ZM545.25 190.62Q538.72 190.62 534.18 195.3Q529.63 199.97 529.63 208.16Q529.63 216.35 534.18 221.15Q538.72 225.95 545.25 225.95Q551.78 225.95 556.32 221.22Q560.86 216.48 560.86 208.29Q560.86 200.1 556.32 195.36Q551.78 190.62 545.25 190.62ZM668.38 202.27V244H646.62V205.22Q646.62 198.05 642.91 194.08Q639.2 190.11 632.93 190.11Q626.66 190.11 622.94 194.08Q619.23 198.05 619.23 205.22V244H597.34V172.58H619.23V182.05Q622.56 177.31 628.19 174.56Q633.82 171.81 640.86 171.81Q653.41 171.81 660.9 179.94Q668.38 188.06 668.38 202.27ZM749.28 213.54H699.74Q700.26 220.19 704.03 223.71Q707.81 227.23 713.31 227.23Q721.5 227.23 724.7 220.32H748Q746.21 227.36 741.54 232.99Q736.86 238.62 729.82 241.82Q722.78 245.02 714.08 245.02Q703.58 245.02 695.39 240.54Q687.2 236.06 682.59 227.74Q677.98 219.42 677.98 208.29Q677.98 197.15 682.53 188.83Q687.07 180.51 695.26 176.03Q703.46 171.55 714.08 171.55Q724.45 171.55 732.51 175.9Q740.58 180.26 745.12 188.32Q749.66 196.38 749.66 207.14Q749.66 210.21 749.28 213.54ZM727.26 201.38Q727.26 195.74 723.42 192.42Q719.58 189.09 713.82 189.09Q708.32 189.09 704.54 192.29Q700.77 195.49 699.87 201.38Z"/>
+<path id="word-tag" fill="#14a3a3" d="M824.54 154.14V171.68H800.74V244H778.85V171.68H755.04V154.14ZM861.41 171.55Q868.96 171.55 874.66 174.62Q880.35 177.7 883.42 182.69V172.58H905.31V244H883.42V233.89Q880.22 238.88 874.53 241.95Q868.83 245.02 861.28 245.02Q852.58 245.02 845.41 240.48Q838.24 235.94 834.08 227.55Q829.92 219.17 829.92 208.16Q829.92 197.15 834.08 188.83Q838.24 180.51 845.41 176.03Q852.58 171.55 861.41 171.55ZM867.81 190.62Q861.28 190.62 856.74 195.3Q852.19 199.97 852.19 208.16Q852.19 216.35 856.74 221.15Q861.28 225.95 867.81 225.95Q874.34 225.95 878.88 221.22Q883.42 216.48 883.42 208.29Q883.42 200.1 878.88 195.36Q874.34 190.62 867.81 190.62ZM969.06 182.69V172.58H990.94V243.87Q990.94 253.73 987.04 261.73Q983.14 269.73 975.14 274.46Q967.14 279.2 955.23 279.2Q939.36 279.2 929.5 271.71Q919.65 264.22 918.24 251.42H939.87Q940.9 255.52 944.74 257.89Q948.58 260.26 954.21 260.26Q960.99 260.26 965.02 256.35Q969.06 252.45 969.06 243.87V233.76Q965.86 238.75 960.22 241.89Q954.59 245.02 947.04 245.02Q938.21 245.02 931.04 240.48Q923.87 235.94 919.71 227.55Q915.55 219.17 915.55 208.16Q915.55 197.15 919.71 188.83Q923.87 180.51 931.04 176.03Q938.21 171.55 947.04 171.55Q954.59 171.55 960.29 174.62Q965.98 177.7 969.06 182.69ZM953.44 190.62Q946.91 190.62 942.37 195.3Q937.82 199.97 937.82 208.16Q937.82 216.35 942.37 221.15Q946.91 225.95 953.44 225.95Q959.97 225.95 964.51 221.22Q969.06 216.48 969.06 208.29Q969.06 200.1 964.51 195.36Q959.97 190.62 953.44 190.62Z"/>
+</g>
+<g id="usb-tag">
+<rect x="878.18" y="297.2" width="112.76" height="56" rx="12" fill="#14a3a3"/>
+<path id="word-usb" fill="#ffffff" d="M903.38 311.12V327.92Q903.38 330.44 904.62 331.8Q905.86 333.16 908.26 333.16Q910.66 333.16 911.94 331.8Q913.22 330.44 913.22 327.92V311.12H920.06V327.88Q920.06 331.64 918.46 334.24Q916.86 336.84 914.16 338.16Q911.46 339.48 908.14 339.48Q904.82 339.48 902.2 338.18Q899.58 336.88 898.06 334.26Q896.54 331.64 896.54 327.88V311.12ZM924.86 330.8H932.14Q932.3 332.36 933.22 333.18Q934.14 334 935.62 334Q937.14 334 938.02 333.3Q938.9 332.6 938.9 331.36Q938.9 330.32 938.2 329.64Q937.5 328.96 936.48 328.52Q935.46 328.08 933.58 327.52Q930.86 326.68 929.14 325.84Q927.42 325 926.18 323.36Q924.94 321.72 924.94 319.08Q924.94 315.16 927.78 312.94Q930.62 310.72 935.18 310.72Q939.82 310.72 942.66 312.94Q945.5 315.16 945.7 319.12H938.3Q938.22 317.76 937.3 316.98Q936.38 316.2 934.94 316.2Q933.7 316.2 932.94 316.86Q932.18 317.52 932.18 318.76Q932.18 320.12 933.46 320.88Q934.74 321.64 937.46 322.52Q940.18 323.44 941.88 324.28Q943.58 325.12 944.82 326.72Q946.06 328.32 946.06 330.84Q946.06 333.24 944.84 335.2Q943.62 337.16 941.3 338.32Q938.98 339.48 935.82 339.48Q932.74 339.48 930.3 338.48Q927.86 337.48 926.4 335.52Q924.94 333.56 924.86 330.8ZM973.46 331.56Q973.46 335.08 971 337.14Q968.54 339.2 964.14 339.2H951.06V311.12H963.7Q967.98 311.12 970.4 313.08Q972.82 315.04 972.82 318.4Q972.82 320.88 971.52 322.52Q970.22 324.16 968.06 324.8Q970.5 325.32 971.98 327.22Q973.46 329.12 973.46 331.56ZM957.9 322.48H962.38Q964.06 322.48 964.96 321.74Q965.86 321 965.86 319.56Q965.86 318.12 964.96 317.36Q964.06 316.6 962.38 316.6H957.9ZM966.54 330.64Q966.54 329.16 965.56 328.32Q964.58 327.48 962.86 327.48H957.9V333.68H962.94Q964.66 333.68 965.6 332.9Q966.54 332.12 966.54 330.64Z"/>
+</g>
+</svg>""",
+    "lanetag-usb-bridge": """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1018 400" width="1018" height="400">
+<g id="spool">
+<ellipse cx="292" cy="194" rx="112" ry="150" id="back-flange" fill="#243241" stroke="#1b2632" stroke-width="3"/>
+<path id="filament" d="M213.01 70.72L280.21 65.68A96.32 129 0 0 1 290.99 323.28L223.79 328.32A96.32 129 0 0 1 213.01 70.72Z" fill="#7e57c2" stroke="#1b2632" stroke-width="3" stroke-linejoin="round"/>
+<g id="filament-coils" fill="none" stroke="#5a3a9a" stroke-width="2.5" stroke-linecap="round">
+<path d="M229.08 69.52A96.32 129 0 0 1 239.86 327.11"/>
+<path d="M239.31 68.75A96.32 129 0 0 1 250.08 326.35"/>
+<path d="M249.54 67.98A96.32 129 0 0 1 260.31 325.58"/>
+<path d="M259.76 67.22A96.32 129 0 0 1 270.53 324.81"/>
+<path d="M269.99 66.45A96.32 129 0 0 1 280.76 324.05"/>
+</g>
+<ellipse cx="212" cy="200" rx="112" ry="150" id="front-rim" fill="#53697f" stroke="#1b2632" stroke-width="3" transform="translate(11 -1)"/>
+<ellipse cx="212" cy="200" rx="112" ry="150" id="front-face" fill="#3a4e63" stroke="#1b2632" stroke-width="3"/>
+<g id="windows">
+<clipPath id="lt-win0"><path d="M242.1 94.97A84 112.5 0 0 0 181.9 94.97L195.95 143.99A44.8 60 0 0 1 228.05 143.99Z"/></clipPath>
+<path d="M242.1 94.97A84 112.5 0 0 0 181.9 94.97L195.95 143.99A44.8 60 0 0 1 228.05 143.99Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
+<g clip-path="url(#lt-win0)">
+<path d="M242.1 94.97A84 112.5 0 0 0 181.9 94.97L195.95 143.99A44.8 60 0 0 1 228.05 143.99Z" fill="#7e57c2" transform="translate(7 -0.5)"/>
+<path d="M191 134.55A56 75 0 0 1 247 134.55" fill="none" stroke="#5a3a9a" stroke-width="2.5"/>
+<path d="M184.28 118.96A69.44 93 0 0 1 253.72 118.96" fill="none" stroke="#5a3a9a" stroke-width="2.5"/>
+</g>
+<path d="M242.1 94.97A84 112.5 0 0 0 181.9 94.97L195.95 143.99A44.8 60 0 0 1 228.05 143.99Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
+<clipPath id="lt-win1"><path d="M290.42 240.32A84 112.5 0 0 0 290.42 159.68L253.82 178.5A44.8 60 0 0 1 253.82 221.5Z"/></clipPath>
+<path d="M290.42 240.32A84 112.5 0 0 0 290.42 159.68L253.82 178.5A44.8 60 0 0 1 253.82 221.5Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
+<g clip-path="url(#lt-win1)">
+<path d="M290.42 240.32A84 112.5 0 0 0 290.42 159.68L253.82 178.5A44.8 60 0 0 1 253.82 221.5Z" fill="#7e57c2" transform="translate(7 -0.5)"/>
+<path d="M267.5 162A56 75 0 0 1 267.5 237" fill="none" stroke="#5a3a9a" stroke-width="2.5"/>
+<path d="M279.14 153A69.44 93 0 0 1 279.14 246" fill="none" stroke="#5a3a9a" stroke-width="2.5"/>
+</g>
+<path d="M290.42 240.32A84 112.5 0 0 0 290.42 159.68L253.82 178.5A44.8 60 0 0 1 253.82 221.5Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
+<clipPath id="lt-win2"><path d="M181.9 305.03A84 112.5 0 0 0 242.1 305.03L228.05 256.01A44.8 60 0 0 1 195.95 256.01Z"/></clipPath>
+<path d="M181.9 305.03A84 112.5 0 0 0 242.1 305.03L228.05 256.01A44.8 60 0 0 1 195.95 256.01Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
+<g clip-path="url(#lt-win2)">
+<path d="M181.9 305.03A84 112.5 0 0 0 242.1 305.03L228.05 256.01A44.8 60 0 0 1 195.95 256.01Z" fill="#7e57c2" transform="translate(7 -0.5)"/>
+<path d="M247 264.45A56 75 0 0 1 191 264.45" fill="none" stroke="#5a3a9a" stroke-width="2.5"/>
+<path d="M253.72 280.04A69.44 93 0 0 1 184.28 280.04" fill="none" stroke="#5a3a9a" stroke-width="2.5"/>
+</g>
+<path d="M181.9 305.03A84 112.5 0 0 0 242.1 305.03L228.05 256.01A44.8 60 0 0 1 195.95 256.01Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
+<clipPath id="lt-win3"><path d="M133.58 159.68A84 112.5 0 0 0 133.58 240.32L170.18 221.5A44.8 60 0 0 1 170.18 178.5Z"/></clipPath>
+<path d="M133.58 159.68A84 112.5 0 0 0 133.58 240.32L170.18 221.5A44.8 60 0 0 1 170.18 178.5Z" fill="#243241" stroke="#243241" stroke-width="6" stroke-linejoin="round"/>
+<g clip-path="url(#lt-win3)">
+<path d="M133.58 159.68A84 112.5 0 0 0 133.58 240.32L170.18 221.5A44.8 60 0 0 1 170.18 178.5Z" fill="#7e57c2" transform="translate(7 -0.5)"/>
+<path d="M170.5 237A56 75 0 0 1 170.5 162" fill="none" stroke="#5a3a9a" stroke-width="2.5"/>
+<path d="M158.86 246A69.44 93 0 0 1 158.86 153" fill="none" stroke="#5a3a9a" stroke-width="2.5"/>
+</g>
+<path d="M133.58 159.68A84 112.5 0 0 0 133.58 240.32L170.18 221.5A44.8 60 0 0 1 170.18 178.5Z" fill="none" stroke="#1b2632" stroke-width="2.5" stroke-linejoin="round"/>
+</g>
+<clipPath id="lt-bore"><ellipse cx="212" cy="200" rx="22.4" ry="30" /></clipPath>
+<g id="bore">
+<ellipse cx="212" cy="200" rx="22.4" ry="30" fill="#53697f"/>
+<g clip-path="url(#lt-bore)"><ellipse cx="224" cy="199" rx="22.4" ry="30" fill="#141c25"/></g>
+<ellipse cx="212" cy="200" rx="22.4" ry="30" fill="none" stroke="#1b2632" stroke-width="3"/>
+</g>
+<g id="nfc-sticker">
+<ellipse cx="164.48" cy="136.36" rx="21.28" ry="28.5" fill="#ffffff" stroke="#1b2632" stroke-width="2.5"/>
+<g id="tag-waves" transform="translate(164.48 136.36) scale(17.02 22.8)" fill="none" stroke="#1e88e5" stroke-width="0.13" stroke-linecap="round">
+<circle r="0.13" fill="#1e88e5" stroke="none"/>
+<path d="M-0.25 -0.28A0.38 0.38 0 0 0 -0.25 0.28M0.25 -0.28A0.38 0.38 0 0 1 0.25 0.28"/>
+<path d="M-0.44 -0.49A0.66 0.66 0 0 0 -0.44 0.49M0.44 -0.49A0.66 0.66 0 0 1 0.44 0.49"/>
+<path d="M-0.63 -0.7A0.94 0.94 0 0 0 -0.63 0.7M0.63 -0.7A0.94 0.94 0 0 1 0.63 0.7"/>
+</g>
+</g>
+</g>
+<g id="hardware">
+<g id="cable" fill="none" stroke-linecap="round"><path d="M83.19 161.36C79.19 201.36 47.43 215.53 81.43 255.53" stroke="#1b2632" stroke-width="10"/><path d="M83.19 161.36C79.19 201.36 47.43 215.53 81.43 255.53" stroke="#c8d0d8" stroke-width="5"/></g>
+<g id="usb-cable" fill="none" stroke-linecap="round"><path d="M103.47 347.8C103.47 369.8 115.47 371 137.47 371" stroke="#1b2632" stroke-width="10"/><path d="M103.47 347.8C103.47 369.8 115.47 371 137.47 371" stroke="#c8d0d8" stroke-width="5"/></g>
+<g id="usb-plug" transform="rotate(-90 137.47 371) translate(137.47 371) scale(0.76) translate(-137.47 -371)">
+<rect x="128.47" y="357" width="18" height="16" rx="5" fill="#243241" stroke="#1b2632" stroke-width="3"/>
+<rect x="112.47" y="367" width="50" height="62" rx="10" fill="#243241" stroke="#1b2632" stroke-width="3"/>
+<g id="usb-symbol" fill="none" stroke="#c8d0d8" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+<path d="M137.47 413V383"/>
+<path d="M137.47 406L126.47 397V391"/>
+<path d="M137.47 401L148.47 393V388"/>
+</g>
+<path d="M132.47 385L137.47 377L142.47 385Z" fill="#c8d0d8"/>
+<circle cx="126.47" cy="390" r="3.4" fill="#c8d0d8"/>
+<rect x="145.07" y="384.6" width="6.8" height="6.8" fill="#c8d0d8"/>
+<circle cx="137.47" cy="415" r="3.6" fill="#c8d0d8"/>
+<rect x="117.47" y="426" width="40" height="46" rx="3" fill="#c8d0d8" stroke="#1b2632" stroke-width="3"/>
+<rect x="124.47" y="434" width="9" height="7" rx="1" fill="#1b2632"/>
+<rect x="141.47" y="434" width="9" height="7" rx="1" fill="#1b2632"/>
+<rect x="122.47" y="448" width="30" height="16" rx="2" fill="#ffffff" stroke="#1b2632" stroke-width="2"/>
+</g>
+<g id="esp32" transform="rotate(5 108 296)">
+<rect x="70" y="244" width="76" height="104" rx="8" fill="#243241" stroke="#1b2632" stroke-width="3"/>
+<path d="M90 268V256H99V266H108V256H117V266H126V256" fill="none" stroke="#c8d0d8" stroke-width="2.5" stroke-linejoin="round"/>
+<rect x="86" y="274" width="44" height="40" rx="3" fill="#c8d0d8" stroke="#1b2632" stroke-width="2"/>
+<circle cx="78" cy="258" r="2.6" fill="#c8d0d8"/>
+<circle cx="138" cy="258" r="2.6" fill="#c8d0d8"/>
+<circle cx="78" cy="272" r="2.6" fill="#c8d0d8"/>
+<circle cx="138" cy="272" r="2.6" fill="#c8d0d8"/>
+<circle cx="78" cy="286" r="2.6" fill="#c8d0d8"/>
+<circle cx="138" cy="286" r="2.6" fill="#c8d0d8"/>
+<circle cx="78" cy="300" r="2.6" fill="#c8d0d8"/>
+<circle cx="138" cy="300" r="2.6" fill="#c8d0d8"/>
+<circle cx="78" cy="314" r="2.6" fill="#c8d0d8"/>
+<circle cx="138" cy="314" r="2.6" fill="#c8d0d8"/>
+<circle cx="78" cy="328" r="2.6" fill="#c8d0d8"/>
+<circle cx="138" cy="328" r="2.6" fill="#c8d0d8"/>
+<rect x="97" y="336" width="22" height="9" rx="2" fill="#c8d0d8" stroke="#1b2632" stroke-width="2"/>
+</g>
+<g id="nfc-card" transform="rotate(-8 74 96)">
+<rect x="68" y="148" width="12" height="14" rx="2" fill="#1b2632"/>
+<rect x="18" y="40" width="112" height="112" rx="13" fill="#d93a2f" stroke="#1b2632" stroke-width="3"/>
+<circle cx="50" cy="74" r="22" fill="#ffffff" stroke="#1b2632" stroke-width="2.5"/>
+<g id="nfc-symbol" transform="translate(30.05 56) scale(0.15)" fill="none" stroke="#1e88e5" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+<path d="M32 148L42 84L118 150L126 86"/>
+<path d="M166 62A85 85 0 0 1 166 178"/>
+<path d="M206 32A120 120 0 0 1 206 208"/>
+</g>
+<g id="rfid-mark" fill="none" stroke="#ffffff" stroke-width="5.5">
+<path d="M98 98A14 14 0 0 1 112 84"/>
+<path d="M87 98A25 25 0 0 1 112 73"/>
+<path d="M76 98A36 36 0 0 1 112 62"/>
+</g>
+<circle cx="112" cy="98" r="5.5" fill="#ffffff"/>
+<path id="rfid-text" fill="#ffffff" d="M55.36 138 51.41 130.84H50.31V138H45.69V119.05H53.44Q55.68 119.05 57.26 119.83Q58.84 120.61 59.62 121.98Q60.41 123.34 60.41 125.01Q60.41 126.9 59.34 128.39Q58.27 129.87 56.19 130.49L60.57 138ZM50.31 127.58H53.17Q54.44 127.58 55.07 126.96Q55.71 126.34 55.71 125.2Q55.71 124.12 55.07 123.5Q54.44 122.88 53.17 122.88H50.31ZM75.63 119.05V122.75H67.91V126.74H73.69V130.33H67.91V138H63.29V119.05ZM82.68 119.05V138H78.06V119.05ZM103.07 128.52Q103.07 131.3 101.84 133.46Q100.61 135.62 98.35 136.81Q96.1 138 93.13 138H86.03V119.05H93.13Q96.13 119.05 98.37 120.23Q100.61 121.42 101.84 123.57Q103.07 125.72 103.07 128.52ZM98.37 128.52Q98.37 125.9 96.91 124.45Q95.45 122.99 92.83 122.99H90.65V134H92.83Q95.45 134 96.91 132.57Q98.37 131.14 98.37 128.52Z"/>
+</g>
+</g>
+<g id="wordmark" aria-label="LaneTag">
+<path id="word-lane" fill="#243241" d="M473.82 227.1H502.5V244H451.94V154.14H473.82ZM538.85 171.55Q546.4 171.55 552.1 174.62Q557.79 177.7 560.86 182.69V172.58H582.75V244H560.86V233.89Q557.66 238.88 551.97 241.95Q546.27 245.02 538.72 245.02Q530.02 245.02 522.85 240.48Q515.68 235.94 511.52 227.55Q507.36 219.17 507.36 208.16Q507.36 197.15 511.52 188.83Q515.68 180.51 522.85 176.03Q530.02 171.55 538.85 171.55ZM545.25 190.62Q538.72 190.62 534.18 195.3Q529.63 199.97 529.63 208.16Q529.63 216.35 534.18 221.15Q538.72 225.95 545.25 225.95Q551.78 225.95 556.32 221.22Q560.86 216.48 560.86 208.29Q560.86 200.1 556.32 195.36Q551.78 190.62 545.25 190.62ZM668.38 202.27V244H646.62V205.22Q646.62 198.05 642.91 194.08Q639.2 190.11 632.93 190.11Q626.66 190.11 622.94 194.08Q619.23 198.05 619.23 205.22V244H597.34V172.58H619.23V182.05Q622.56 177.31 628.19 174.56Q633.82 171.81 640.86 171.81Q653.41 171.81 660.9 179.94Q668.38 188.06 668.38 202.27ZM749.28 213.54H699.74Q700.26 220.19 704.03 223.71Q707.81 227.23 713.31 227.23Q721.5 227.23 724.7 220.32H748Q746.21 227.36 741.54 232.99Q736.86 238.62 729.82 241.82Q722.78 245.02 714.08 245.02Q703.58 245.02 695.39 240.54Q687.2 236.06 682.59 227.74Q677.98 219.42 677.98 208.29Q677.98 197.15 682.53 188.83Q687.07 180.51 695.26 176.03Q703.46 171.55 714.08 171.55Q724.45 171.55 732.51 175.9Q740.58 180.26 745.12 188.32Q749.66 196.38 749.66 207.14Q749.66 210.21 749.28 213.54ZM727.26 201.38Q727.26 195.74 723.42 192.42Q719.58 189.09 713.82 189.09Q708.32 189.09 704.54 192.29Q700.77 195.49 699.87 201.38Z"/>
+<path id="word-tag" fill="#7e57c2" d="M824.54 154.14V171.68H800.74V244H778.85V171.68H755.04V154.14ZM861.41 171.55Q868.96 171.55 874.66 174.62Q880.35 177.7 883.42 182.69V172.58H905.31V244H883.42V233.89Q880.22 238.88 874.53 241.95Q868.83 245.02 861.28 245.02Q852.58 245.02 845.41 240.48Q838.24 235.94 834.08 227.55Q829.92 219.17 829.92 208.16Q829.92 197.15 834.08 188.83Q838.24 180.51 845.41 176.03Q852.58 171.55 861.41 171.55ZM867.81 190.62Q861.28 190.62 856.74 195.3Q852.19 199.97 852.19 208.16Q852.19 216.35 856.74 221.15Q861.28 225.95 867.81 225.95Q874.34 225.95 878.88 221.22Q883.42 216.48 883.42 208.29Q883.42 200.1 878.88 195.36Q874.34 190.62 867.81 190.62ZM969.06 182.69V172.58H990.94V243.87Q990.94 253.73 987.04 261.73Q983.14 269.73 975.14 274.46Q967.14 279.2 955.23 279.2Q939.36 279.2 929.5 271.71Q919.65 264.22 918.24 251.42H939.87Q940.9 255.52 944.74 257.89Q948.58 260.26 954.21 260.26Q960.99 260.26 965.02 256.35Q969.06 252.45 969.06 243.87V233.76Q965.86 238.75 960.22 241.89Q954.59 245.02 947.04 245.02Q938.21 245.02 931.04 240.48Q923.87 235.94 919.71 227.55Q915.55 219.17 915.55 208.16Q915.55 197.15 919.71 188.83Q923.87 180.51 931.04 176.03Q938.21 171.55 947.04 171.55Q954.59 171.55 960.29 174.62Q965.98 177.7 969.06 182.69ZM953.44 190.62Q946.91 190.62 942.37 195.3Q937.82 199.97 937.82 208.16Q937.82 216.35 942.37 221.15Q946.91 225.95 953.44 225.95Q959.97 225.95 964.51 221.22Q969.06 216.48 969.06 208.29Q969.06 200.1 964.51 195.36Q959.97 190.62 953.44 190.62Z"/>
+</g>
+<g id="bridge-tag">
+<rect x="809.5" y="297.2" width="181.44" height="56" rx="12" fill="#7e57c2"/>
+<path id="word-bridge" fill="#ffffff" d="M850.38 331.56Q850.38 335.08 847.92 337.14Q845.46 339.2 841.06 339.2H827.98V311.12H840.62Q844.9 311.12 847.32 313.08Q849.74 315.04 849.74 318.4Q849.74 320.88 848.44 322.52Q847.14 324.16 844.98 324.8Q847.42 325.32 848.9 327.22Q850.38 329.12 850.38 331.56ZM834.82 322.48H839.3Q840.98 322.48 841.88 321.74Q842.78 321 842.78 319.56Q842.78 318.12 841.88 317.36Q840.98 316.6 839.3 316.6H834.82ZM843.46 330.64Q843.46 329.16 842.48 328.32Q841.5 327.48 839.78 327.48H834.82V333.68H839.86Q841.58 333.68 842.52 332.9Q843.46 332.12 843.46 330.64ZM869.46 339.2 863.62 328.6H861.98V339.2H855.14V311.12H866.62Q869.94 311.12 872.28 312.28Q874.62 313.44 875.78 315.46Q876.94 317.48 876.94 319.96Q876.94 322.76 875.36 324.96Q873.78 327.16 870.7 328.08L877.18 339.2ZM861.98 323.76H866.22Q868.1 323.76 869.04 322.84Q869.98 321.92 869.98 320.24Q869.98 318.64 869.04 317.72Q868.1 316.8 866.22 316.8H861.98ZM888.86 311.12V339.2H882.02V311.12ZM919.86 325.16Q919.86 329.28 918.04 332.48Q916.22 335.68 912.88 337.44Q909.54 339.2 905.14 339.2H894.62V311.12H905.14Q909.58 311.12 912.9 312.88Q916.22 314.64 918.04 317.82Q919.86 321 919.86 325.16ZM912.9 325.16Q912.9 321.28 910.74 319.12Q908.58 316.96 904.7 316.96H901.46V333.28H904.7Q908.58 333.28 910.74 331.16Q912.9 329.04 912.9 325.16ZM943.14 320Q942.38 318.6 940.96 317.86Q939.54 317.12 937.62 317.12Q934.3 317.12 932.3 319.3Q930.3 321.48 930.3 325.12Q930.3 329 932.4 331.18Q934.5 333.36 938.18 333.36Q940.7 333.36 942.44 332.08Q944.18 330.8 944.98 328.4H936.3V323.36H951.18V329.72Q950.42 332.28 948.6 334.48Q946.78 336.68 943.98 338.04Q941.18 339.4 937.66 339.4Q933.5 339.4 930.24 337.58Q926.98 335.76 925.16 332.52Q923.34 329.28 923.34 325.12Q923.34 320.96 925.16 317.7Q926.98 314.44 930.22 312.62Q933.46 310.8 937.62 310.8Q942.66 310.8 946.12 313.24Q949.58 315.68 950.7 320ZM962.62 316.6V322.28H971.78V327.56H962.62V333.72H972.98V339.2H955.78V311.12H972.98V316.6Z"/>
+</g>
+</svg>""",
+}
+# END FAMILY_LOGOS
+
+
+def prefixed_svg(svg, prefix):
+    """svg with its ids (and the references to them) prefixed, so several logos built from the same
+    template can share one page."""
+    svg = re.sub(r'\bid="([^"]+)"', r'id="%s-\1"' % prefix, svg)
+    svg = re.sub(r"url\(#([^)]+)\)", r"url(#%s-\1)" % prefix, svg)
+    return re.sub(r'href="#([^"]+)"', r'href="#%s-\1"' % prefix, svg)
+
+
+def family_html():
+    return "".join('<a class="fam" href="%s" data-url="%s" title="%s">%s<span>%s</span></a>' % (
+        url, url, html.escape(name), prefixed_svg(FAMILY_LOGOS.get(key, ""), "fam-" + key), html.escape(text))
+        for key, name, url, text in FAMILY)
+
+
+PAGE = PAGE.replace("<!--LOGO-->", LOGO_SVG).replace("<!--FAMILY-->", family_html())
+ABOUT_PAGE =ABOUT_PAGE.replace("<!--LOGO-->", LOGO_SVG).replace("<!--VERSION-->", PLUGIN_VERSION)
 
 
 TAB_PAGE = r"""<!doctype html>
@@ -2013,8 +2620,23 @@ def _settings_path():
 def load_settings():
     data = _read_json(_settings_path()) or {}
     auto = data.get(SETTINGS_AUTO_KEY)
+    keys = data.get(PA_KEYS)
     return {AUTO_KEY: data.get(AUTO_KEY) is not False,
-            SETTINGS_AUTO_KEY: auto if auto in SETTINGS_AUTO_CHOICES else "off"}
+            SETTINGS_AUTO_KEY: auto if auto in SETTINGS_AUTO_CHOICES else "off",
+            PA_KEYS: {h: k for h, k in keys.items() if valid_pa_key(k)} if isinstance(keys, dict) else {},
+            PA_APPLY_KEY: data.get(PA_APPLY_KEY) is not False}
+
+
+def printer_pa_key(settings, info):
+    """The selected printer's key: the one saved for its host, else default_pa_key()."""
+    return settings[PA_KEYS].get(info.get("print_host") or "") or default_pa_key(info.get("printer"))
+
+
+def with_pa(snap, settings):
+    """snap plus "pa_key", and "pa_field" when Sync slots should set pressure advance."""
+    snap["pa_key"] = printer_pa_key(settings, snap)
+    snap["pa_field"] = pa_field(snap["pa_key"]) if settings[PA_APPLY_KEY] else ""
+    return snap
 
 
 _system_ids = None
@@ -2122,6 +2744,18 @@ def run_command(worker, command, message, snap):
             direction = message.get("direction")
             text = sync_apply(moonraker, snap, direction, message.get("only"))
             return {"settings_rows": [], "settings_direction": direction, "message": text}
+        if command == "pa_read":
+            rows = read_printer_pa(moonraker, snap["pa_key"])
+            if not rows:
+                return {"pa_rows": [], "message": "The printer has no measured values (pa_t0 … in save_variables). "
+                                                  "Print once with its auto pressure advance on."}
+            todo = len({r["filament_id"] for r in rows if r.get("changes")})
+            return {"pa_rows": rows, "message": "%d head(s) measured; %d filament(s) to update in %s." % (
+                len(rows), todo, pa_field(snap["pa_key"]))}
+        if command == "pa_write":
+            written = write_printer_pa(moonraker, snap["pa_key"], message.get("items") or [])
+            rows = read_printer_pa(moonraker, snap["pa_key"])
+            return {"pa_rows": rows, "message": "Wrote %s on %d filament(s)." % (pa_field(snap["pa_key"]), written)}
     except RuntimeError:
         worker.moonraker = None  # the host may have gone down or changed: look again next time
         raise
@@ -2178,7 +2812,9 @@ class AfterOrcaSync:
 
 WORKER = Worker()
 AFTER_SYNC = AfterOrcaSync(WORKER)
-JOB_COMMANDS = ("sync", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply")
+JOB_COMMANDS = ("sync", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
+                "pa_read", "pa_write")
+PA_COMMANDS = ("pa_read", "pa_write")
 SETTINGS_COMMANDS = ("settings_scan", "settings_apply")
 _startup_pull_done = False  # Spoolman -> Orca at start runs once per OrcaSlicer session
 
@@ -2212,12 +2848,20 @@ if orca is not None:
             command = message.get("command")
             if command == "tab_ready":
                 command = "spoolman"
+            if command == "open_url":
+                url = message.get("url")
+                if url in FAMILY_URLS:  # only the links this page shows
+                    webbrowser.open(url)
+                return
             try:
                 bundle = orca.host.preset_bundle()
                 if command == "status":
-                    self._post({"printer": printer_line(printer_info(bundle))})
-                elif command in ("init", "save_auto", "save_settings_auto"):
+                    info = printer_info(bundle)
+                    self._post({"printer": printer_line(info), "pa_key": printer_pa_key(load_settings(), info)})
+                elif command in ("init", "save_auto", "save_settings_auto", "save_pa_key", "save_pa_apply"):
                     settings = load_settings()
+                    info = printer_info(bundle)
+                    message_text = "Saved."
                     if command == "save_auto":
                         settings[AUTO_KEY] = bool(message.get("auto"))
                         save_settings(settings)
@@ -2225,18 +2869,37 @@ if orca is not None:
                         value = message.get("value")
                         settings[SETTINGS_AUTO_KEY] = value if value in SETTINGS_AUTO_CHOICES else "off"
                         save_settings(settings)
+                    elif command == "save_pa_apply":
+                        settings[PA_APPLY_KEY] = bool(message.get("value"))
+                        save_settings(settings)
+                    elif command == "save_pa_key":
+                        key = str(message.get("value") or "").strip().casefold()
+                        if not info.get("print_host"):
+                            message_text = "The printer preset has no host to save a key for."
+                        elif not valid_pa_key(key):
+                            message_text = "A printer key is 1-40 of a-z, 0-9 and _."
+                        else:
+                            settings[PA_KEYS][info["print_host"]] = key
+                            save_settings(settings)
+                            message_text = "Saved: this printer's values go in %s." % pa_field(key)
                     else:
                         try:
                             rename_existing_bundle(preset_snapshot(bundle)["folder"])
                         except Exception:
                             pass  # cosmetic: the name only shows in preset lists
                         self._startup_pull(bundle, settings)
-                    self._post({"auto": settings[AUTO_KEY], "settings_auto": settings[SETTINGS_AUTO_KEY],
-                                "printer": printer_line(printer_info(bundle)), "done": True,
-                                "message": "" if command == "init" else "Saved."})
+                    reply = {"auto": settings[AUTO_KEY], "settings_auto": settings[SETTINGS_AUTO_KEY],
+                             "pa_apply": settings[PA_APPLY_KEY], "pa_key": printer_pa_key(settings, info),
+                             "printer": printer_line(info), "done": True,
+                             "message": "" if command == "init" else message_text}
+                    if command.startswith("save_pa"):
+                        reply["pa_saved"] = True
+                    self._post(reply)
                 elif command in JOB_COMMANDS:
                     snap = printer_info(bundle) if command == "spoolman" else \
-                        settings_snapshot(bundle) if command in SETTINGS_COMMANDS else preset_snapshot(bundle)
+                        settings_snapshot(bundle) if command in SETTINGS_COMMANDS else \
+                        printer_info(bundle) if command in PA_COMMANDS else preset_snapshot(bundle)
+                    with_pa(snap, load_settings())
                     self._post({"printer": printer_line(snap)})
                     WORKER.submit(lambda worker: run_command(worker, command, message, snap), self._post)
             except Exception as error:
@@ -2280,8 +2943,10 @@ if orca is not None:
                 bundle = orca.host.preset_bundle()
                 if ctx.msg == "printer":
                     self._post({"printer": printer_line(printer_info(bundle))})
-                elif ctx.msg == "filament" and not WORKER.syncing and load_settings()[AUTO_KEY]:
-                    AFTER_SYNC.schedule(preset_snapshot(bundle), self._post)
+                elif ctx.msg == "filament" and not WORKER.syncing:
+                    settings = load_settings()
+                    if settings[AUTO_KEY]:
+                        AFTER_SYNC.schedule(with_pa(preset_snapshot(bundle), settings), self._post)
             except Exception:
                 pass
 
