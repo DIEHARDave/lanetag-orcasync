@@ -9,6 +9,8 @@
 
 An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman](https://github.com/Donkie/Spoolman). Part of the LaneTag family: [LaneTag](https://github.com/DIEHARDave/LaneTag) (Wi-Fi reader) and [LaneTag USB](https://github.com/DIEHARDave/lanetag-nfc) put a spool in each lane, and this plugin puts your matching preset in OrcaSlicer's slots.
 
+**Get it on Orca Cloud:** [cloud.orcaslicer.com/p/4ba12bf4a5aa](https://cloud.orcaslicer.com/p/4ba12bf4a5aa) adds it to OrcaSlicer in a few clicks.
+
 - **Sync slots:** for each lane the printer reports, it selects *your* filament preset for that slot. It uses the spool loaded in the lane, not just its material, so a spool of Sunlu HS PLA+ 2.0 gets your tuned "Sunlu HS PLA+ 2.0" preset instead of Generic PLA.
 - **Create missing presets:** for Spoolman filaments OrcaSlicer has no preset for, it creates presets you can tune. Each one is named after the vendor and product line, for example "Jayo PLA", inherits the closest built-in preset, and takes its temperatures and density from Spoolman.
 - **Filament ids for Spoolman:** writes each Spoolman filament's `orca_filament_id`, so the printer's `lane_data` carries a `filament_id` that OrcaSlicer's own sync understands.
@@ -21,11 +23,17 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 
 ## Install
 
+**From Orca Cloud (easiest):** open the [LaneTag OrcaSync page on Orca Cloud](https://cloud.orcaslicer.com/p/4ba12bf4a5aa) and add the plugin to OrcaSlicer from there. If you had the plugin under its old name, Orca Spoolman Presets, uninstall that first.
+
+**By hand:**
+
 1. Download `lanetag_orcasync.py`.
 2. In OrcaSlicer, open **Plugins**, choose **Install local plugin** and pick the file. If you had the plugin under its old name, Orca Spoolman Presets, uninstall that first.
-3. Restart OrcaSlicer. Two tabs appear in the top bar, next to Device:
-   - **LaneTag**: Sync slots at the top, then Create missing presets and Filament ids for Spoolman.
-   - **Spoolman**: Spoolman's own web interface. The address comes from the `[spoolman]` server setting of the printer's Moonraker.
+
+Then restart OrcaSlicer. Two tabs appear in the top bar, next to Device:
+
+- **LaneTag**: Sync slots at the top, then Create missing presets and Filament ids for Spoolman.
+- **Spoolman**: Spoolman's own web interface. The address comes from the `[spoolman]` server setting of the printer's Moonraker.
 
 The plugin talks to the host in the selected printer preset's connection settings (`print_host`), so it follows whichever printer you select. A host without a port is tried on port 80 (Mainsail's or Fluidd's nginx) and then on 7125. Set the host in the printer preset's connection settings.
 
