@@ -204,6 +204,9 @@ def lockup(src_svg, lane_color):
 
 
 src = open(os.path.join(SRC, "lanetag-logo.svg"), encoding="utf-8").read()
+# LaneTag's own tag and Wi-Fi arcs belong to LaneTag Station Wi-Fi only
+src = re.sub(r'<g id="(?:esp32-tag|wifi)"[^>]*>.*?</g>\n?', "", src, flags=re.S)
+src = re.sub(r"<title>[^<]*</title>", "<title>LaneTag</title>", src)
 for name, lane in (("lanetag-orcasync-logo.svg", SLATE_D), ("lanetag-orcasync-logo-dark.svg", DARK_TEXT)):
     open(os.path.join(OUT, name), "w", encoding="utf-8", newline="\n").write(lockup(src, lane))
 
