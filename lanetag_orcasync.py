@@ -2161,6 +2161,9 @@ FAMILY = [
     ("lanetag-hub", "LaneTag Hub", "https://github.com/DIEHARDave/lanetag-hub",
      "Several AD5X IFS units as one 8-16 channel IFS for any Klipper printer, AFC compatible (RP2040, "
      "RP2350, ESP32)."),
+    ("lanetag-orcasync", "LaneTag OrcaSync", "https://github.com/DIEHARDave/lanetag-orcasync",
+     "This plugin: your own filament presets in OrcaSlicer's slots from the Spoolman spools in your "
+     "printer's lanes, and your filament tuning kept in Spoolman."),
 ]
 FAMILY_URLS = {url for _key, _name, url, _text in FAMILY}
 
@@ -2823,6 +2826,8 @@ FAMILY_LOGOS = {
 </svg>""",
 }
 # END FAMILY_LOGOS
+# This plugin's own entry uses its page logo (without its title: the link has its own text)
+FAMILY_LOGOS["lanetag-orcasync"] = re.sub(r"<title>.*?</title>\s*", "", LOGO_SVG, flags=re.S)
 
 
 def prefixed_svg(svg, prefix):
