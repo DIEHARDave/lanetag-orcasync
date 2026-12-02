@@ -91,8 +91,9 @@ jobs:
               "${args[@]}" \
               "$url")" || status="000"
             echo "attempt $attempt: HTTP $status"
-            cat response.json 2>/dev/null || true
-            echo
+            # Not the whole reply: public repo logs are public, and it carries account
+            # details and check results meant for the creator only
+            jq -c '{version, level: .security.level, error: .error.code}' response.json 2>/dev/null || true
             [ "$status" = "201" ] && exit 0
             if [ "$status" = "000" ]; then
               echo "::warning::No answer from Orca Cloud. Check the plugin page for version $version before running this again."
