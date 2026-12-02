@@ -6,6 +6,9 @@
 #   1. Create the plugin in Orca Cloud with your account and allow this GitHub repository to
 #      publish releases for it. Orca Cloud checks GitHub's OIDC token: no secret is stored.
 #   2. GitHub: Settings > Secrets and variables > Actions > Variables: ORCACLOUD_PUBLISH = true
+#   3. Same place: ORCACLOUD_PLUGIN_ID = the plugin id from Orca Cloud's Edit plugin > GitHub
+#      publishing. Orca Cloud needs the plugin-specific URL for a connection's first release
+#      (and after reconnecting); without the variable the generic URL is used.
 #
 # The release text becomes the changelog OrcaSlicer shows, as plain text. The plugin
 # description is not part of a release: paste orcacloud/description.md on the plugin's page.
@@ -32,6 +35,7 @@ jobs:
     env:
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
       GH_TOKEN: ${{ github.token }}
+      PLUGIN_ID: ${{ vars.ORCACLOUD_PLUGIN_ID }}
     steps:
       - name: Check the tag
         run: |
@@ -68,6 +72,10 @@ jobs:
           metadata="$(jq -cn --arg version "$version" --arg changelog "$changelog" \
             '{version: $version, changelog: $changelog}')"
           args=(--form-string "metadata=$metadata")
+          url=https://api.orcaslicer.com/api/v1/plugin-publish/releases
+          if [ -n "$PLUGIN_ID" ]; then
+            url="https://api.orcaslicer.com/api/v1/plugin-publish/plugins/$PLUGIN_ID/releases"
+          fi
           for file in dist/*.py; do
             args+=(-F "files=@$file")
           done
@@ -81,7 +89,7 @@ jobs:
             status="$(curl -sS --max-time 1200 -o response.json -w '%{http_code}' \
               -H "Authorization: Bearer $oidc_token" \
               "${args[@]}" \
-              https://api.orcaslicer.com/api/v1/plugin-publish/releases)" || status="000"
+              "$url")" || status="000"
             echo "attempt $attempt: HTTP $status"
             cat response.json 2>/dev/null || true
             echo
