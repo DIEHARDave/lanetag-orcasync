@@ -7,7 +7,7 @@
 # name = "LaneTag OrcaSync"
 # description = "Puts your own filament presets into the slots of a Moonraker printer from the Spoolman spools in its lanes, also right after OrcaSlicer's Sync, and creates tunable presets for Spoolman filaments OrcaSlicer has none for. Part of LaneTag."
 # author = "DIEHARDave"
-# version = "0.3.0"
+# version = "0.4.0"
 # ///
 """LaneTag OrcaSync (lanetag-orcasync), part of LaneTag.
 
@@ -67,7 +67,7 @@ except ImportError:  # unit tests and plain Python
 
 BUNDLE_ID = "spoolman"
 BUNDLE_NAME = "LaneTag Presets"  # shown in OrcaSlicer's preset lists; the id stays "spoolman"
-PLUGIN_VERSION = "0.3.0"
+PLUGIN_VERSION = "0.4.0"
 HTTP_TIMEOUT = 5
 
 RANK_USER, RANK_BUNDLE, RANK_SYSTEM = 0, 1, 2
