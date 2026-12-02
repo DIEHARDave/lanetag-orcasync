@@ -2151,13 +2151,14 @@ projects; not affiliated with either.</p>
 # The other LaneTag projects, linked at the bottom of the LaneTag page. A click opens the link in the
 # system browser (open_url): a page link would replace the plugin's page in OrcaSlicer's tab.
 FAMILY = [
-    ("lanetag", "LaneTag", "https://github.com/DIEHARDave/LaneTag",
+    ("lanetag", "LaneTag Station Wi-Fi", "https://github.com/DIEHARDave/LaneTag",
      "ESP32 Wi-Fi NFC/RFID filament tag reader for 3D printers (PN532, RC522, PN5180)."),
-    ("lanetag-usb", "LaneTag USB", "https://github.com/DIEHARDave/lanetag-nfc",
+    ("lanetag-usb", "LaneTag for Klipper", "https://github.com/DIEHARDave/lanetag-nfc",
      "NFC/RFID filament tags with a USB reader on the printer: Flashforge on Zmod and Kiln OS, FLSUN T1 and "
      "any other Klipper printer with Moonraker."),
-    ("lanetag-usb-bridge", "LaneTag USB bridge", "https://github.com/DIEHARDave/lanetag-usb-bridge",
-     "Firmware that puts a PN532, RC522 or PN5180 reader on USB as a driverless PN532 serial device."),
+    ("lanetag-usb-bridge", "LaneTag Station USB", "https://github.com/DIEHARDave/lanetag-usb-bridge",
+     "Firmware that puts a PN532, RC522 or PN5180 reader on USB as a driverless PN532 serial device, "
+     "for LaneTag for Klipper."),
     ("lanetag-hub", "LaneTag Hub", "https://github.com/DIEHARDave/lanetag-hub",
      "Several AD5X IFS units as one 8-16 channel IFS for any Klipper printer, AFC compatible (RP2040, "
      "RP2350, ESP32)."),
