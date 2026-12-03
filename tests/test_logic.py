@@ -592,6 +592,26 @@ class PrinterPaTest(unittest.TestCase):
         self.assertEqual([r["slot"] for r in rows], [1, 3, 3])
         self.assertIn("mixed-color", rows[2]["status"])
 
+    def test_named_preset_ambiguous_case(self):
+        cands = [{"name": "Sunlu PLA", "base": "Sunlu PLA", "rank": 0},
+                 {"name": "SUNLU PLA", "base": "SUNLU PLA", "rank": 0}]
+        self.assertEqual(osp.find_named_preset("SUNLU PLA", cands)["name"], "SUNLU PLA")
+        with self.assertRaises(ValueError):
+            osp.find_named_preset("sunlu pla", cands)
+
+    def test_check_update(self):
+        class Result:
+            def __init__(self, target, shared):
+                self.target_name, self.shared_slots = target, shared
+        pa = {"pressure_advance": "0.03"}
+        self.assertEqual(osp.check_update(None, 1, "A", pa), "")
+        self.assertEqual(osp.check_update(Result("A @C5", [1]), 1, "A @C5", pa), "")
+        self.assertEqual(osp.check_update(Result("_local/b1/A", [1]), 1, "A", {}), "")
+        self.assertEqual(osp.check_update(Result("A", [1, 3, 4]), 1, "A", pa), ", also changes slots 3, 4 (same preset)")
+        self.assertEqual(osp.check_update(Result("A", [1, 3]), 1, "A", {}), "")
+        with self.assertRaises(RuntimeError):
+            osp.check_update(Result("Generic PLA", [1]), 1, "A", {})
+
     def test_with_pa(self):
         settings = {osp.PA_KEYS: {"10.0.1.107": "c5"}, osp.PA_APPLY_KEY: True}
         snap = osp.with_pa({"print_host": "10.0.1.107", "printer": "Flashforge Creator 5 Pro 0.4 nozzle"}, settings)

@@ -151,7 +151,14 @@ def find_named_preset(name, candidates):
         if cand["name"] == name:
             return cand
     named = [c for c in candidates if c["base"].casefold() == base_name(name).casefold()]
-    return min(named, key=lambda c: c["rank"]) if named else None
+    if not named:
+        return None
+    best = min(c["rank"] for c in named)
+    tied = sorted({c["base"] for c in named if c["rank"] == best})
+    if len(tied) > 1:  # e.g. "Sunlu PLA" and "SUNLU PLA": never guess between them
+        raise ValueError('orca_preset "%s" matches %s; write the name with its exact capitals'
+                         % (name, " and ".join('"%s"' % t for t in tied)))
+    return min(named, key=lambda c: c["rank"])
 
 
 def _material_word(word):
@@ -1186,11 +1193,28 @@ def slot_pa_changes(fil, field):
 
 def update_slot(slot, preset_name, changes):
     """Select preset_name for a slot (None: keep the slot's preset) and stage changes on it, as one
-    unsaved edit."""
+    unsaved edit. Returns OrcaSlicer's PresetUpdateResult (None from builds whose commit() returns nothing)."""
     transaction = orca.host.preset.filament.begin_update(slot, preset_name or "")
     for key, value in changes.items():
         transaction.set(key, value)
-    transaction.commit()
+    return transaction.commit()
+
+
+def check_update(result, slot, preset_name, changes):
+    """Problems OrcaSlicer's commit result shows, as a status note ("" when none). OrcaSlicer raises itself when
+    the selection fails; this catches a different preset than asked for and settings that reach other slots,
+    because editing a preset edits it for every slot that uses it."""
+    if result is None:
+        return ""
+    target = getattr(result, "target_name", None)
+    plain = lambda name: base_name(str(name).rsplit("/", 1)[-1]).casefold()  # bundle presets: _local/<id>/<name>
+    if preset_name and target and str(target) != preset_name and plain(target) != plain(preset_name):
+        raise RuntimeError('OrcaSlicer selected "%s" instead of "%s"' % (target, preset_name))
+    others = sorted(int(n) for n in (getattr(result, "shared_slots", None) or []) if int(n) != slot)
+    if changes and others:
+        return ", also changes slot%s %s (same preset)" % ("s" if len(others) > 1 else "",
+                                                          ", ".join(map(str, others)))
+    return ""
 
 
 def sync_slots(moonraker, snap, keep=None):
@@ -1218,7 +1242,11 @@ def sync_slots(moonraker, snap, keep=None):
         named = decode_extra((spool.get("extra") or {}).get("orca_preset")) or \
             decode_extra((fil.get("extra") or {}).get("orca_preset"))
         if named:
-            cand = find_named_preset(named, snap["candidates"])
+            try:
+                cand = find_named_preset(named, snap["candidates"])
+            except ValueError as error:
+                row["status"] = str(error)
+                continue
             if cand is None:
                 row["status"] = 'orca_preset "%s" is not a compatible preset' % named
                 continue
@@ -1255,16 +1283,16 @@ def sync_slot(row, slot, slots, cand, how, fil, lane_color, pa, keep):
     # touches the slots it selects; Sync slots sets the pressure advance of every slot.
     if slots[slot - 1] == cand["name"]:
         if pa and keep is None:
-            update_slot(slot, None, pa)
-            row["status"] = "Already set (%s)%s" % (how, pa_note)
+            note = check_update(update_slot(slot, None, pa), slot, None, pa)
+            row["status"] = "Already set (%s)%s%s" % (how, pa_note, note)
         else:
             row["status"] = "Already set (%s)" % how
     elif keep is not None and keep(slots[slot - 1], cand):
         row["status"] = "Kept %s" % base_name(slots[slot - 1])
         return
     else:
-        update_slot(slot, cand["name"], pa)
-        row["status"] = "Selected (%s)%s" % (how, pa_note)
+        note = check_update(update_slot(slot, cand["name"], pa), slot, cand["name"], pa)
+        row["status"] = "Selected (%s)%s%s" % (how, pa_note, note)
     # Selecting a preset gives the slot that preset's default color; put the spool's back.
     if set_slot_color(slot, lane_color or normalize_color(fil.get("color_hex"))):
         row["status"] += ", color set"
