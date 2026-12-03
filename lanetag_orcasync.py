@@ -1112,7 +1112,32 @@ def preset_snapshot(bundle):
                           and not _first(preset.config_value("compatible_printers_condition")),
             })
     return dict(printer_info(bundle), candidates=candidates, systems=systems, others=others,
-                folder=folder or "default", slots=list(bundle.current_filament_preset_names()))
+                folder=folder or "default", slots=list(bundle.current_filament_preset_names()),
+                mixed=mixed_flags(bundle))
+
+
+def mixed_flags(bundle):
+    """filament_is_mixed as a list of bools, one per slot ([] when this OrcaSlicer has no mixed filaments).
+    UI thread."""
+    try:
+        raw = bundle.full_config_value("filament_is_mixed")
+    except Exception:  # an OrcaSlicer whose plugin API predates full_config_value
+        return []
+    return parse_bools(raw)
+
+
+def parse_bools(raw):
+    """'0,1,0' (or ';'-separated) -> [False, True, False]; [] for None or empty."""
+    text = str(raw or "").strip().strip('"')
+    if not text:
+        return []
+    return [part.strip().strip('"').lower() in ("1", "true") for part in text.replace(";", ",").split(",")]
+
+
+def physical_slots(slots, mixed):
+    """1-based numbers of the slots that hold a real filament, in order. Mixed-color slots (a blend
+    of other slots) aren't loaded in any lane, so sync never picks a preset for them."""
+    return [n for n in range(1, len(slots) + 1) if not (n - 1 < len(mixed) and mixed[n - 1])]
 
 
 def printer_info(bundle):
@@ -1177,7 +1202,10 @@ def sync_slots(moonraker, snap, keep=None):
     field = snap.get("pa_field") or ""
     rows = []
     slots = snap["slots"]
-    for slot, spool_id, lane_material, lane_color in lanes_from_lane_data(moonraker.lane_data()):
+    physical = physical_slots(slots, snap.get("mixed") or [])
+    for lane_slot, spool_id, lane_material, lane_color in lanes_from_lane_data(moonraker.lane_data()):
+        # Lane n goes to the nth physical slot: the same slot when there are no mixed-color slots.
+        slot = physical[lane_slot - 1] if lane_slot <= len(physical) else lane_slot
         row = {"slot": slot, "spool": spool_id, "spool_name": "", "preset": "", "status": ""}
         rows.append(row)
         if spool_id is None:
@@ -1203,8 +1231,12 @@ def sync_slots(moonraker, snap, keep=None):
                 continue
             how = "name match"
         row["preset"] = cand["base"]
-        if slot > len(slots):
-            row["status"] = "Orca has only %d filament slots; run Orca's sync first" % len(slots)
+        if lane_slot > len(physical):
+            if len(physical) < len(slots):
+                row["status"] = ("Orca has only %d filament slots besides its %d mixed-color slots; run Orca's"
+                                 " sync first" % (len(physical), len(slots) - len(physical)))
+            else:
+                row["status"] = "Orca has only %d filament slots; run Orca's sync first" % len(slots)
             continue
         try:
             sync_slot(row, slot, slots, cand, how, fil, lane_color, slot_pa_changes(fil, field), keep)

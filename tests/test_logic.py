@@ -564,6 +564,34 @@ class PrinterPaTest(unittest.TestCase):
         self.assertEqual(calls[0][2], {"enable_pressure_advance": "1", "pressure_advance": "0.0333"})
         self.assertEqual([c[0] for c in calls], [1, 4])
 
+    def test_physical_slots(self):
+        self.assertEqual(osp.parse_bools("0,1,0"), [False, True, False])
+        self.assertEqual(osp.parse_bools(None), [])
+        self.assertEqual(osp.physical_slots(["a"] * 4, []), [1, 2, 3, 4])
+        self.assertEqual(osp.physical_slots(["a"] * 5, [False, True, False, False, True]), [1, 3, 4])
+
+    def test_sync_skips_mixed_slots(self):
+        class FakeMoonraker:
+            def lane_data(self):
+                return {"T%d" % i: {"lane": str(i), "spool_id": 3} for i in range(3)}
+
+            def spoolman(self, path, *args, **kwargs):
+                return {"filament": {"name": "PLA+ 2.0 Black", "extra": {}, "vendor": {"name": "Sunlu"},
+                                     "material": "PLA"}}
+        calls = []
+        old = osp.update_slot, osp.set_slot_color
+        osp.update_slot = lambda slot, name, changes: calls.append(slot)
+        osp.set_slot_color = lambda slot, color: False
+        try:
+            snap = {"slots": ["Generic PLA"] * 4, "mixed": [False, True, False, True],
+                    "candidates": CANDIDATES, "pa_field": ""}
+            rows = osp.sync_slots(FakeMoonraker(), snap)
+        finally:
+            osp.update_slot, osp.set_slot_color = old
+        self.assertEqual(calls, [1, 3])
+        self.assertEqual([r["slot"] for r in rows], [1, 3, 3])
+        self.assertIn("mixed-color", rows[2]["status"])
+
     def test_with_pa(self):
         settings = {osp.PA_KEYS: {"10.0.1.107": "c5"}, osp.PA_APPLY_KEY: True}
         snap = osp.with_pa({"print_host": "10.0.1.107", "printer": "Flashforge Creator 5 Pro 0.4 nozzle"}, settings)
