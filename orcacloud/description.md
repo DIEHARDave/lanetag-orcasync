@@ -11,7 +11,7 @@ Your own filament presets in OrcaSlicer's slots, from the Spoolman spools loaded
 
 ### Requirements
 
-- A Moonraker printer whose `lane_data` has a Spoolman `spool_id` per lane: AFC, Happy Hare, LaneTag Station Wi-Fi, LaneTag for Klipper (lanetag-nfc), Z-Mod's AFC, HelixScreen and others.
+- A Moonraker printer whose `lane_data` has a Spoolman `spool_id` per lane: AFC, Happy Hare, LaneTag Station Wi-Fi, LaneTag for Klipper (lanetag-klipper), Z-Mod's AFC, HelixScreen and others.
 - A `[spoolman]` section in that printer's `moonraker.conf`. The plugin reaches Spoolman through Moonraker.
 - The printer's address in the printer preset's connection settings: the plugin follows the printer you select.
 

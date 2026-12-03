@@ -2395,10 +2395,10 @@ projects; not affiliated with either.</p>
 FAMILY = [
     ("lanetag", "LaneTag Station Wi-Fi", "https://github.com/DIEHARDave/LaneTag",
      "ESP32 Wi-Fi NFC/RFID filament tag reader for 3D printers (PN532, RC522, PN5180)."),
-    ("lanetag-usb", "LaneTag for Klipper", "https://github.com/DIEHARDave/lanetag-nfc",
+    ("lanetag-usb", "LaneTag for Klipper", "https://github.com/DIEHARDave/lanetag-klipper",
      "NFC/RFID filament tags with a USB reader on the printer: Flashforge on Zmod and Kiln OS, FLSUN T1 and "
      "any other Klipper printer with Moonraker."),
-    ("lanetag-usb-bridge", "LaneTag Bridge", "https://github.com/DIEHARDave/lanetag-usb-bridge",
+    ("lanetag-usb-bridge", "LaneTag Bridge", "https://github.com/DIEHARDave/lanetag-bridge",
      "Firmware that puts a PN532, RC522 or PN5180 reader on USB as a driverless PN532 serial device, "
      "for LaneTag for Klipper."),
     ("lanetag-hub", "LaneTag Hub", "https://github.com/DIEHARDave/lanetag-hub",
