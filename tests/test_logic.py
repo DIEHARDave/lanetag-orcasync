@@ -648,6 +648,61 @@ class PrinterPaTest(unittest.TestCase):
                               only={2})
         self.assertEqual([r["slot"] for r in rows], [2])
 
+    def test_material_map(self):
+        mapping = osp.parse_material_map("# comment\nPETG-HF = Sunlu PETG HS\nJayo PLA = Epelay PLA+\nbad line\n")
+        self.assertEqual(mapping, {"PETG-HF": "Sunlu PETG HS", "Jayo PLA": "Epelay PLA+"})
+        self.assertEqual(osp.parse_material_map(osp.format_material_map(mapping)), mapping)
+        self.assertEqual(osp.material_map_preset(mapping, "Jayo", "pla"), "Epelay PLA+")
+        self.assertEqual(osp.material_map_preset(mapping, "Elegoo", "PETG-HF"), "Sunlu PETG HS")
+        self.assertIsNone(osp.material_map_preset(mapping, "Elegoo", "ABS"))
+
+    def test_spool_stock(self):
+        self.assertEqual(osp.spool_stock({"remaining_weight": 80.4, "initial_weight": 1000}),
+                         {"remaining": 80, "percent": 8, "low": True})
+        self.assertEqual(osp.spool_stock({"remaining_weight": 500, "filament": {"weight": 1000}}, 10),
+                         {"remaining": 500, "percent": 50, "low": False})
+        self.assertEqual(osp.spool_stock({"remaining_weight": 500}),
+                         {"remaining": 500, "percent": None, "low": False})
+        self.assertEqual(osp.spool_stock({}), {})
+
+    def test_sync_uses_material_map(self):
+        class FakeMoonraker:
+            def lane_data(self):
+                return {"T0": {"lane": "0", "spool_id": 7}}
+
+            def spoolman(self, path, *args, **kwargs):
+                return {"remaining_weight": 900, "initial_weight": 1000,
+                        "filament": {"name": "Rapid", "material": "PLA", "vendor": {"name": "Jayo"}, "extra": {}}}
+        calls = []
+        old = osp.update_slot, osp.set_slot_color
+        osp.update_slot = lambda slot, name, changes: calls.append(name)
+        osp.set_slot_color = lambda slot, color: False
+        try:
+            snap = {"slots": ["Generic PLA"], "candidates": CANDIDATES, "material_map": {"Jayo PLA": "Epelay PLA+"}}
+            rows = osp.sync_slots(FakeMoonraker(), snap)
+        finally:
+            osp.update_slot, osp.set_slot_color = old
+        self.assertEqual(rows[0]["status"], "Selected (material map)")
+        self.assertEqual((rows[0]["remaining"], rows[0]["percent"]), (900, 90))
+        self.assertEqual(len(calls), 1)
+
+    def test_log_event(self):
+        import tempfile
+        folder = tempfile.mkdtemp()
+        old = osp._log_path, osp._log_level
+        osp._log_path = lambda: os.path.join(folder, "events.jsonl")
+        try:
+            osp._log_level = "info"
+            osp.log_event("info", "sync", rows=[1])
+            osp.log_event("debug", "auto_apply_check")
+            lines = osp.read_log().splitlines()
+            self.assertEqual(len(lines), 1)
+            self.assertEqual(json.loads(lines[0])["event"], "sync")
+            osp.clear_log()
+            self.assertEqual(osp.read_log(), "")
+        finally:
+            osp._log_path, osp._log_level = old
+
     def test_with_pa(self):
         settings = {osp.PA_KEYS: {"10.0.1.107": "c5"}, osp.PA_APPLY_KEY: True}
         snap = osp.with_pa({"print_host": "10.0.1.107", "printer": "Flashforge Creator 5 Pro 0.4 nozzle"}, settings)

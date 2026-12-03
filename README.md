@@ -74,6 +74,7 @@ The preset for each spool is the first one that applies:
    If neither matches, the filament name alone is tried against your own presets and the ones this plugin created, so a preset named "Soleyin Ultra PLA" without its vendor still matches "Soleyin Ultra PLA Ocean Blue".
 
    Case doesn't matter. On a tie, your own preset wins over a preset this plugin created, which wins over a built-in one. Only presets compatible with the selected printer and shown in the filament list count.
+3. The **Material map** in the **LaneTag** tab: one line per material, `material = preset` or `vendor material = preset`, for example `PETG-HF = Sunlu PETG HS`. The material is Spoolman's material of the spool's filament. A `vendor material` line wins over a plain `material` line.
 
 So name your presets after the product line, as Spoolman's vendor and filament names spell it:
 
@@ -85,6 +86,14 @@ So name your presets after the product line, as Spoolman's vendor and filament n
 | Epelay / Green (material PLA+) | Epelay PLA+ |
 
 The selections are ordinary slot choices in the project, as if you had picked them by hand.
+
+### Spool stock
+
+The **Left** column of the Sync table shows each spool's remaining weight from Spoolman, and the percentage left when Spoolman knows the spool's full weight. Below the **Warn below … % left** value (10 % by default) it shows in red. **Edit** sets the grams left on that spool in Spoolman; type the weight and press Enter. Only the spool changes, never its filament.
+
+## Diagnostics
+
+Sync, Auto apply and errors are written to `events.jsonl` in `orca_plugins/plugin_data/lanetag-orcasync/`, next to the plugin's settings. The **Diagnostics** section of the **LaneTag** tab sets the log level (Off, Normal, or Detailed, which also logs every Auto apply check), shows the last 200 lines and clears the log. The log keeps about 1 MB: at 512 KB the file moves to `events.1.jsonl`. Attach it when you report a problem.
 
 ## Create missing presets
 

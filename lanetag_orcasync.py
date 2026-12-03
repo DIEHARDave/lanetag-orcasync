@@ -976,6 +976,12 @@ AUTO_KEY = "after_orca_sync"
 # Auto apply: watch the printer's lanes and sync a slot when its lane gets a different spool.
 AUTO_APPLY_KEY = "auto_apply"
 AUTO_APPLY_INTERVAL = 10  # seconds between lane checks
+LOW_STOCK_KEY = "low_stock_percent"  # Sync table: warn when a spool has less than this % left
+LOW_STOCK_DEFAULT = 10
+# Material map: {"PETG-HF": "Sunlu PETG HS", "Jayo PLA": "..."} for spools no orca_preset or name matches.
+MATERIAL_MAP_KEY = "material_map"
+LOG_LEVEL_KEY = "log_level"
+LOG_LEVELS = ("off", "info", "debug")
 # Automatic settings sync: "off", "push" (Orca -> Spoolman when a filament preset is saved) or "pull"
 # (Spoolman -> Orca when OrcaSlicer starts; the presets load at the start after that).
 SETTINGS_AUTO_KEY = "settings_sync"
@@ -1086,6 +1092,55 @@ def _write_json_atomic(path, value):
         except OSError:
             pass
         raise
+
+
+_log_lock = threading.Lock()
+_log_level = "info"
+LOG_MAX_BYTES = 512 * 1024
+
+
+def _log_path():
+    return os.path.join(os.path.dirname(_settings_path()), "events.jsonl")
+
+
+def log_event(level, event, **fields):
+    """Append one JSON line to events.jsonl (diagnostics). level "info" or "debug"; never raises."""
+    if _log_level == "off" or (level == "debug" and _log_level != "debug"):
+        return
+    try:
+        line = json.dumps(dict({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "level": level, "event": event},
+                               **fields), ensure_ascii=False, default=str)
+        path = _log_path()
+        with _log_lock:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            if os.path.exists(path) and os.path.getsize(path) > LOG_MAX_BYTES:
+                os.replace(path, path[:-len(".jsonl")] + ".1.jsonl")
+            with open(path, "a", encoding="utf-8") as stream:
+                stream.write(line + "\n")
+    except Exception:
+        pass
+
+
+def read_log(lines=200):
+    try:
+        with _log_lock, open(_log_path(), encoding="utf-8") as stream:
+            return "".join(stream.readlines()[-lines:])
+    except OSError:
+        return ""
+
+
+def clear_log():
+    with _log_lock:
+        for path in (_log_path(), _log_path()[:-len(".jsonl")] + ".1.jsonl"):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
+def sync_summary(rows):
+    """Sync rows, short, for the log."""
+    return [{k: r.get(k) for k in ("slot", "spool", "preset", "status", "remaining")} for r in rows]
 
 
 def _data_dir():
@@ -1220,6 +1275,48 @@ def check_update(result, slot, preset_name, changes):
     return ""
 
 
+def parse_material_map(text):
+    """'PETG-HF = Sunlu PETG HS' lines -> {key: preset}. Blank lines and lines starting with # are skipped."""
+    result = {}
+    for line in str(text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, preset = (part.strip() for part in line.split("=", 1))
+        if key and preset:
+            result[key] = preset
+    return result
+
+
+def format_material_map(mapping):
+    return "\n".join("%s = %s" % (k, v) for k, v in mapping.items())
+
+
+def material_map_preset(mapping, vendor, material):
+    """The preset the material map names for a spool: "<vendor> <material>" first, then "<material>"."""
+    lookup = {str(k).strip().casefold(): v for k, v in (mapping or {}).items()}
+    for key in (" ".join(p for p in (vendor, material) if p), material):
+        if key and key.strip().casefold() in lookup:
+            return lookup[key.strip().casefold()]
+    return None
+
+
+def spool_stock(spool, low_percent=LOW_STOCK_DEFAULT):
+    """{"remaining": grams, "percent": % left or None, "low": bool} of a Spoolman spool; {} when unknown."""
+    try:
+        remaining = float(spool.get("remaining_weight"))
+    except (TypeError, ValueError):
+        return {}
+    total = spool.get("initial_weight") or (spool.get("filament") or {}).get("weight")
+    try:
+        total = float(total)
+    except (TypeError, ValueError):
+        total = 0
+    percent = round(max(remaining, 0) / total * 100) if total > 0 else None
+    return {"remaining": round(remaining), "percent": percent,
+            "low": percent is not None and percent < low_percent}
+
+
 def sync_slots(moonraker, snap, keep=None, only=None):
     """Select a preset per lane; returns one report row per lane.
 
@@ -1245,6 +1342,7 @@ def sync_slots(moonraker, snap, keep=None, only=None):
         fil = spool.get("filament") or {}
         vendor = ((fil.get("vendor") or {}).get("name") or "")
         row["spool_name"] = " ".join(p for p in (vendor, fil.get("name") or "") if p)
+        row.update(spool_stock(spool, snap.get("low_stock", LOW_STOCK_DEFAULT)))
         named = decode_extra((spool.get("extra") or {}).get("orca_preset")) or \
             decode_extra((fil.get("extra") or {}).get("orca_preset"))
         if named:
@@ -1260,10 +1358,21 @@ def sync_slots(moonraker, snap, keep=None, only=None):
         else:
             cand = match_preset(spool_keys(vendor, fil.get("material"), fil.get("name")), snap["candidates"],
                                 fil.get("name") or "")
-            if cand is None:
-                row["status"] = "No matching preset; see Create missing presets"
-                continue
             how = "name match"
+            mapped = None if cand else material_map_preset(snap.get("material_map"), vendor, fil.get("material"))
+            if mapped:
+                try:
+                    cand = find_named_preset(mapped, snap["candidates"])
+                except ValueError as error:
+                    row["status"] = "Material map: %s" % error
+                    continue
+                if cand is None:
+                    row["status"] = 'Material map: "%s" is not a compatible preset' % mapped
+                    continue
+                how = "material map"
+            if cand is None:
+                row["status"] = "No matching preset; see Create missing presets or the material map"
+                continue
         row["preset"] = cand["base"]
         if lane_slot > len(physical):
             if len(physical) < len(slots):
@@ -1497,9 +1606,16 @@ body { margin: 0; padding: 14px 20px; max-width: 980px; font: 13px/1.45 var(--or
 h2 { font-size: 14px; margin: 22px 0 6px; }
 h2:first-child { margin-top: 0; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+/* A checkbox row keeps its text beside the box: long text wraps there instead of dropping below. */
+label.row { flex-wrap: nowrap; align-items: flex-start; }
+label.row > input[type=checkbox] { flex: none; margin-top: 2px; }
 button { font: inherit; border: 1px solid var(--a); background: var(--a); color: #fff; border-radius: 6px;
          padding: 6px 12px; cursor: pointer; }
 button:disabled { opacity: .5; cursor: default; }
+textarea { width: 100%; box-sizing: border-box; font: 12px monospace; color: inherit; background: transparent;
+  border: 1px solid var(--line); border-radius: 4px; padding: 4px; }
+.low { color: #d13c32; font-weight: 600; }
+.edit { padding: 0 4px; margin-left: 4px; font-size: 11px; }
 input[type=text] { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line);
                    border-radius: 6px; min-width: 150px; width: 100%; padding: 3px 6px; }
 .note { opacity: .7; font-size: 12px; margin: 2px 0 8px; }
@@ -1530,9 +1646,18 @@ in the printer preset. Run OrcaSlicer's own Sync first when the number of lanes 
   with your preset's built-in parent (click OrcaSlicer's Sync twice to get the lane colors back)</label>
 <label class="row"><input type="checkbox" id="autoApply"> Auto apply: when a lane gets a different spool, put its
   preset in that slot (checks the printer every 10 seconds; every lane when you switch to another printer)</label>
-<div class="row"><button id="sync">Sync slots now</button></div>
-<table id="syncTable" hidden><thead><tr><th>Slot</th><th>Spool</th><th>Preset</th><th>Result</th></tr></thead><tbody></tbody></table>
+<div class="row"><button id="sync">Sync slots now</button>
+  <label>Warn below <input type="text" id="lowStock" style="width:40px;min-width:0"> % left</label></div>
+<table id="syncTable" hidden><thead><tr><th>Slot</th><th>Spool</th><th>Left</th><th>Preset</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="syncStatus"></div>
+
+<h2>Material map</h2>
+<p class="note">For spools with no orca_preset field and no preset matching their name: one line per material,
+<code>material = preset</code> or <code>vendor material = preset</code>, for example <code>PETG-HF = Sunlu PETG HS</code>.
+The material is Spoolman's material of the spool's filament; the vendor line wins over the plain one.</p>
+<textarea id="materialMap" rows="4" spellcheck="false"></textarea>
+<div class="row"><button id="saveMap">Save material map</button></div>
+<div class="status" id="mapStatus"></div>
 
 <h2>Pressure advance per printer</h2>
 <p class="note">Keeps one pressure advance per printer on each Spoolman filament, in the field pa_&lt;printer key&gt;.
@@ -1584,6 +1709,14 @@ is left unticked. Matches use the presets of the printer selected now.</p>
 <table id="idTable" hidden><thead><tr><th></th><th>Spoolman filament</th><th>Preset</th><th>Id</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="idStatus"></div>
 
+<h2>Diagnostics</h2>
+<p class="note">Sync, Auto apply and errors are written to events.jsonl next to the plugin's settings. Attach the log
+when you report a problem.</p>
+<div class="row"><label>Log <select id="logLevel"><option value="off">Off</option><option value="info">Normal</option>
+  <option value="debug">Detailed (every Auto apply check)</option></select></label>
+  <button id="logShow">Show log</button> <button id="logClear">Clear log</button></div>
+<textarea id="logText" rows="10" readonly hidden spellcheck="false"></textarea>
+
 <h2>More LaneTag</h2>
 <div class="family"><!--FAMILY--></div>
 <script>
@@ -1591,7 +1724,7 @@ is left unticked. Matches use the presets of the printer selected now.</p>
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Each command reports in its own section.
-const SECTION = {sync: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
+const SECTION = {sync: 'syncStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
                  settings_scan: 'settingsStatus', settings_apply: 'settingsStatus', pa_read: 'paStatus', pa_write: 'paStatus'};
 let missing = [], ids = [], settingsRows = [], settingsDir = '', paRows = [], busy = false, last = 'sync';
 function setBusy(value) {
@@ -1611,6 +1744,11 @@ function send(command, extra) {
 $('sync').onclick = () => send('sync');
 $('auto').onchange = () => orca.postMessage({command: 'save_auto', auto: $('auto').checked});
 $('autoApply').onchange = () => orca.postMessage({command: 'save_auto_apply', value: $('autoApply').checked});
+$('lowStock').onchange = () => orca.postMessage({command: 'save_low_stock', value: $('lowStock').value});
+$('saveMap').onclick = () => orca.postMessage({command: 'save_material_map', value: $('materialMap').value});
+$('logLevel').onchange = () => orca.postMessage({command: 'save_log_level', value: $('logLevel').value});
+$('logShow').onclick = () => orca.postMessage({command: 'log_read'});
+$('logClear').onclick = () => orca.postMessage({command: 'log_clear'});
 $('scan').onclick = () => send('scan');
 $('findPush').onclick = () => send('settings_scan', {direction: 'push'});
 $('findPull').onclick = () => send('settings_scan', {direction: 'pull'});
@@ -1683,12 +1821,33 @@ $('writeIds').onclick = () => {
   });
   if (items.length) send('write_ids', {items});
 };
+let syncRows = [];
+function stockCell(r) {
+  if (r.remaining == null) return '<span class="dim">—</span>';
+  return '<span' + (r.low ? ' class="low"' : '') + '>' + r.remaining + ' g' + (r.percent != null ? ' (' + r.percent + '%)' : '') +
+    '</span><button class="edit" data-spool="' + r.spool + '" title="Set grams left in Spoolman">Edit</button>';
+}
 function renderSync(rows) {
+  syncRows = rows;
   $('syncTable').hidden = false;
   $('syncTable').tBodies[0].innerHTML = rows.map(r => '<tr><td>' + r.slot + '</td><td>' + esc(r.spool_name || (r.spool ? '#' + r.spool : '—')) +
-    '</td><td>' + esc(r.preset || '—') + '</td><td>' + esc(r.status) + '</td></tr>').join('') ||
-    '<tr><td colspan="4" class="dim">No lanes in lane_data</td></tr>';
+    '</td><td>' + stockCell(r) + '</td><td>' + esc(r.preset || '—') + '</td><td>' + esc(r.status) + '</td></tr>').join('') ||
+    '<tr><td colspan="5" class="dim">No lanes in lane_data</td></tr>';
 }
+// Edit grams left: the cell becomes an input; Enter saves the spool's remaining weight in Spoolman.
+$('syncTable').onclick = e => {
+  const b = e.target.closest('button.edit');
+  if (!b || busy) return;
+  const r = syncRows.find(x => String(x.spool) === b.dataset.spool);
+  const cell = b.parentElement;
+  cell.innerHTML = '<input type="text" style="width:60px;min-width:0" value="' + (r ? r.remaining : '') + '"> g';
+  const input = cell.querySelector('input');
+  input.focus(); input.select();
+  input.onkeydown = k => {
+    if (k.key === 'Enter') send('set_remaining', {spool: Number(b.dataset.spool), grams: input.value});
+    if (k.key === 'Escape') renderSync(syncRows);
+  };
+};
 function renderMissing(items) {
   missing = items;
   $('missTable').hidden = false;
@@ -1728,6 +1887,11 @@ orca.onMessage(m => {
   }
   if (m.auto !== undefined) $('auto').checked = m.auto;
   if (m.auto_apply !== undefined) $('autoApply').checked = m.auto_apply;
+  if (m.low_stock !== undefined) $('lowStock').value = m.low_stock;
+  if (m.log_level !== undefined) $('logLevel').value = m.log_level;
+  if (m.material_map !== undefined && document.activeElement !== $('materialMap')) $('materialMap').value = m.material_map;
+  if (m.map_saved) { status('mapStatus', m.message); return; }
+  if (m.log !== undefined) { $('logText').hidden = false; $('logText').value = m.log || '(empty)'; return; }
   if (m.settings_auto !== undefined) $('settingsAuto').value = m.settings_auto;
   if (m.pa_apply !== undefined) $('paApply').checked = m.pa_apply;
   if (m.pa_key !== undefined) {
@@ -1743,6 +1907,10 @@ orca.onMessage(m => {
   }
   if (!m.done && !m.error) return;
   if (m.sync) renderSync(m.sync);
+  if (m.stock) {
+    syncRows.forEach(r => { if (r.spool === m.stock.spool) Object.assign(r, m.stock); });
+    renderSync(syncRows);
+  }
   if (m.missing) renderMissing(m.missing);
   if (m.ids) renderIds(m.ids);
   if (m.settings_rows) renderSettings(m.settings_rows, m.settings_direction);
@@ -3025,14 +3193,23 @@ def _settings_path():
 
 
 def load_settings():
+    global _log_level
     data = _read_json(_settings_path()) or {}
     auto = data.get(SETTINGS_AUTO_KEY)
+    low, mapping = data.get(LOW_STOCK_KEY), data.get(MATERIAL_MAP_KEY)
+    level = data.get(LOG_LEVEL_KEY) if data.get(LOG_LEVEL_KEY) in LOG_LEVELS else "info"
+    _log_level = level
     keys = data.get(PA_KEYS)
     return {AUTO_KEY: data.get(AUTO_KEY) is not False,
             AUTO_APPLY_KEY: data.get(AUTO_APPLY_KEY) is True,
             SETTINGS_AUTO_KEY: auto if auto in SETTINGS_AUTO_CHOICES else "off",
             PA_KEYS: {h: k for h, k in keys.items() if valid_pa_key(k)} if isinstance(keys, dict) else {},
-            PA_APPLY_KEY: data.get(PA_APPLY_KEY) is not False}
+            PA_APPLY_KEY: data.get(PA_APPLY_KEY) is not False,
+            LOW_STOCK_KEY: low if isinstance(low, int) and not isinstance(low, bool) and 0 <= low <= 100
+            else LOW_STOCK_DEFAULT,
+            MATERIAL_MAP_KEY: {str(k): str(v) for k, v in mapping.items() if str(k).strip() and str(v).strip()}
+            if isinstance(mapping, dict) else {},
+            LOG_LEVEL_KEY: level}
 
 
 def printer_pa_key(settings, info):
@@ -3041,7 +3218,10 @@ def printer_pa_key(settings, info):
 
 
 def with_pa(snap, settings):
-    """snap plus "pa_key", and "pa_field" when Sync slots should set pressure advance."""
+    """snap plus "pa_key", "pa_field" when Sync slots should set pressure advance, and the sync settings
+    "material_map" and "low_stock"."""
+    snap["material_map"] = settings.get(MATERIAL_MAP_KEY) or {}
+    snap["low_stock"] = settings.get(LOW_STOCK_KEY, LOW_STOCK_DEFAULT)
     snap["pa_key"] = printer_pa_key(settings, snap)
     snap["pa_field"] = pa_field(snap["pa_key"]) if settings[PA_APPLY_KEY] else ""
     return snap
@@ -3089,6 +3269,7 @@ class Worker:
             try:
                 reply = job(self)
             except Exception as error:
+                log_event("info", "error", error=str(error))
                 reply = {"error": str(error)}
             if reply is not None:
                 reply["done"] = True
@@ -3121,7 +3302,17 @@ def run_command(worker, command, message, snap):
             finally:
                 worker.syncing = False
             changed = sum(r["status"].startswith("Selected") for r in rows)
+            log_event("info", "sync", host=snap.get("print_host"), rows=sync_summary(rows))
             return {"sync": rows, "message": "%d slot(s) changed from %s." % (changed, moonraker.url)}
+        if command == "set_remaining":
+            spool_id, grams = int(message.get("spool")), float(str(message.get("grams")).replace(",", "."))
+            if not 0 <= grams < 100000:
+                raise ValueError("Grams left must be 0 or more")
+            # Only this spool's remaining weight changes, never its filament.
+            spool = moonraker.spoolman("/v1/spool/%d" % spool_id, "PATCH", {"remaining_weight": round(grams, 1)}) or {}
+            stock = dict(spool_stock(spool, snap.get("low_stock", LOW_STOCK_DEFAULT)), spool=spool_id)
+            log_event("info", "set_remaining", spool=spool_id, grams=round(grams, 1))
+            return {"stock": stock, "message": "Spool #%d: %g g left." % (spool_id, round(grams, 1))}
         if command == "scan":
             filaments = moonraker.spoolman("/v1/filament") or []
             items = missing_presets(filaments, snap["candidates"], snap["systems"])
@@ -3212,6 +3403,8 @@ class AfterOrcaSync:
         finally:
             worker.syncing = False
         changed = sum(r["status"].startswith("Selected") for r in rows)
+        log_event("info" if changed else "debug", "after_orca_sync", host=snap.get("print_host"),
+                  rows=sync_summary(rows))
         if not changed:
             return None
         return {"sync": rows, "after_sync": True, "message": "After OrcaSlicer's sync: %d slot(s) set to your presets. "
@@ -3282,6 +3475,7 @@ class AutoApply:
                 return None
             lanes = (sorted(s for s, spool in spools.items() if spool is not None) if previous[0] != host
                      else changed_lanes(previous[1], spools))
+            log_event("info" if lanes else "debug", "auto_apply_check", host=host, spools=spools, changed=lanes)
             return {"auto_apply_request": lanes, "host": host} if lanes else None
         finally:
             with self._lock:
@@ -3304,6 +3498,7 @@ def run_auto_apply(worker, snap, lanes):
         worker.syncing = False
     if not rows:
         return None
+    log_event("info", "auto_apply", host=snap.get("print_host"), rows=sync_summary(rows))
     changed = sum(r["status"].startswith("Selected") for r in rows)
     text = "Auto apply: new spool in slot%s %s, %d slot(s) set." % (
         "s" if len(lanes) > 1 else "", ", ".join(str(r["slot"]) for r in rows), changed)
@@ -3315,7 +3510,7 @@ def run_auto_apply(worker, snap, lanes):
 WORKER = Worker()
 AFTER_SYNC = AfterOrcaSync(WORKER)
 AUTO_APPLY = AutoApply(WORKER)
-JOB_COMMANDS = ("sync", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
+JOB_COMMANDS = ("sync", "set_remaining", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
                 "pa_read", "pa_write")
 PA_COMMANDS = ("pa_read", "pa_write")
 SETTINGS_COMMANDS = ("settings_scan", "settings_apply")
@@ -3374,11 +3569,30 @@ if orca is not None:
                 elif command == "status":
                     info = printer_info(bundle)
                     self._post({"printer": printer_line(info), "pa_key": printer_pa_key(load_settings(), info)})
+                elif command in ("log_read", "log_clear"):
+                    if command == "log_clear":
+                        clear_log()
+                    self._post({"log": read_log(), "done": True})
                 elif command in ("init", "save_auto", "save_auto_apply", "save_settings_auto", "save_pa_key",
-                                 "save_pa_apply"):
+                                 "save_pa_apply", "save_low_stock", "save_material_map", "save_log_level"):
                     settings = load_settings()
                     info = printer_info(bundle)
                     message_text = "Saved."
+                    if command == "save_low_stock":
+                        try:
+                            settings[LOW_STOCK_KEY] = max(0, min(100, int(message.get("value"))))
+                        except (TypeError, ValueError):
+                            pass
+                        save_settings(settings)
+                    elif command == "save_material_map":
+                        settings[MATERIAL_MAP_KEY] = parse_material_map(message.get("value"))
+                        save_settings(settings)
+                        message_text = "Saved %d material map line(s)." % len(settings[MATERIAL_MAP_KEY])
+                    elif command == "save_log_level":
+                        if message.get("value") in LOG_LEVELS:
+                            settings[LOG_LEVEL_KEY] = message["value"]
+                            save_settings(settings)
+                            load_settings()  # applies the level
                     if command == "save_auto":
                         settings[AUTO_KEY] = bool(message.get("auto"))
                         save_settings(settings)
@@ -3406,12 +3620,16 @@ if orca is not None:
                             pass  # cosmetic: the name only shows in preset lists
                         self._startup_pull(bundle, settings)
                     reply = {"auto": settings[AUTO_KEY], "auto_apply": settings[AUTO_APPLY_KEY],
+                             "low_stock": settings[LOW_STOCK_KEY], "log_level": settings[LOG_LEVEL_KEY],
+                             "material_map": format_material_map(settings[MATERIAL_MAP_KEY]),
                              "settings_auto": settings[SETTINGS_AUTO_KEY],
                              "pa_apply": settings[PA_APPLY_KEY], "pa_key": printer_pa_key(settings, info),
                              "printer": printer_line(info), "done": True,
                              "message": "" if command == "init" else message_text}
                     if command.startswith("save_pa"):
                         reply["pa_saved"] = True
+                    if command == "save_material_map":
+                        reply["map_saved"] = True
                     self._post(reply)
                 elif command in JOB_COMMANDS:
                     snap = printer_info(bundle) if command == "spoolman" else \
