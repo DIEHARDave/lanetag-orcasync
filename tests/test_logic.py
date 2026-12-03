@@ -612,6 +612,42 @@ class PrinterPaTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             osp.check_update(Result("Generic PLA", [1]), 1, "A", {})
 
+    def test_changed_lanes(self):
+        self.assertEqual(osp.changed_lanes({1: 3, 2: 4, 3: None}, {1: 3, 2: 5, 3: 7, 4: None}), [2, 3])
+        self.assertEqual(osp.changed_lanes({1: 3}, {1: None}), [])
+
+    def test_auto_apply_check(self):
+        lanes = {"data": {"T0": {"lane": "0", "spool_id": 3}, "T1": {"lane": "1", "spool_id": 4}}}
+
+        class FakeMoonraker:
+            def lane_data(self):
+                return lanes["data"]
+
+        class FakeWorker:
+            syncing = False
+            moonraker = None
+
+            def connect(self, host):
+                return FakeMoonraker()
+        auto = osp.AutoApply(FakeWorker())
+        auto.enabled = True
+        worker = FakeWorker()
+        self.assertIsNone(auto.check(worker, "10.0.1.107"))  # first check: baseline only
+        self.assertIsNone(auto.check(worker, "10.0.1.107"))  # nothing changed
+        lanes["data"] = {"T0": {"lane": "0", "spool_id": 3}, "T1": {"lane": "1", "spool_id": 9}}
+        self.assertEqual(auto.check(worker, "10.0.1.107")["auto_apply_request"], [2])
+        self.assertEqual(auto.check(worker, "10.0.1.179")["auto_apply_request"], [1, 2])  # other printer
+        auto.enabled = False
+        self.assertIsNone(auto.check(worker, "10.0.1.179"))
+
+    def test_sync_only_some_lanes(self):
+        class FakeMoonraker:
+            def lane_data(self):
+                return {"T%d" % i: {"lane": str(i), "spool_id": None} for i in range(3)}
+        rows = osp.sync_slots(FakeMoonraker(), {"slots": ["Generic PLA"] * 3, "candidates": CANDIDATES},
+                              only={2})
+        self.assertEqual([r["slot"] for r in rows], [2])
+
     def test_with_pa(self):
         settings = {osp.PA_KEYS: {"10.0.1.107": "c5"}, osp.PA_APPLY_KEY: True}
         snap = osp.with_pa({"print_host": "10.0.1.107", "printer": "Flashforge Creator 5 Pro 0.4 nozzle"}, settings)

@@ -973,6 +973,9 @@ def read_printer_pa(moonraker, key):
 
 MOONRAKER_PORT = 7125
 AUTO_KEY = "after_orca_sync"
+# Auto apply: watch the printer's lanes and sync a slot when its lane gets a different spool.
+AUTO_APPLY_KEY = "auto_apply"
+AUTO_APPLY_INTERVAL = 10  # seconds between lane checks
 # Automatic settings sync: "off", "push" (Orca -> Spoolman when a filament preset is saved) or "pull"
 # (Spoolman -> Orca when OrcaSlicer starts; the presets load at the start after that).
 SETTINGS_AUTO_KEY = "settings_sync"
@@ -1217,10 +1220,11 @@ def check_update(result, slot, preset_name, changes):
     return ""
 
 
-def sync_slots(moonraker, snap, keep=None):
+def sync_slots(moonraker, snap, keep=None, only=None):
     """Select a preset per lane; returns one report row per lane.
 
     keep(current preset name, candidate) -> True leaves that slot's preset as it is.
+    only: lane numbers (1-based, as lanes_from_lane_data gives them) to sync; None syncs every lane.
     snap["pa_field"] (pa_<printer key>, or empty) also sets each slot's pressure advance.
     """
     field = snap.get("pa_field") or ""
@@ -1228,6 +1232,8 @@ def sync_slots(moonraker, snap, keep=None):
     slots = snap["slots"]
     physical = physical_slots(slots, snap.get("mixed") or [])
     for lane_slot, spool_id, lane_material, lane_color in lanes_from_lane_data(moonraker.lane_data()):
+        if only is not None and lane_slot not in only:
+            continue
         # Lane n goes to the nth physical slot: the same slot when there are no mixed-color slots.
         slot = physical[lane_slot - 1] if lane_slot <= len(physical) else lane_slot
         row = {"slot": slot, "spool": spool_id, "spool_name": "", "preset": "", "status": ""}
@@ -1522,6 +1528,8 @@ th { font-weight: 600; font-size: 12px; opacity: .8; }
 in the printer preset. Run OrcaSlicer's own Sync first when the number of lanes changes.</p>
 <label class="row"><input type="checkbox" id="auto"> Also do this after OrcaSlicer's Sync, in the slots it filled
   with your preset's built-in parent (click OrcaSlicer's Sync twice to get the lane colors back)</label>
+<label class="row"><input type="checkbox" id="autoApply"> Auto apply: when a lane gets a different spool, put its
+  preset in that slot (checks the printer every 10 seconds; every lane when you switch to another printer)</label>
 <div class="row"><button id="sync">Sync slots now</button></div>
 <table id="syncTable" hidden><thead><tr><th>Slot</th><th>Spool</th><th>Preset</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="syncStatus"></div>
@@ -1602,6 +1610,7 @@ function send(command, extra) {
 }
 $('sync').onclick = () => send('sync');
 $('auto').onchange = () => orca.postMessage({command: 'save_auto', auto: $('auto').checked});
+$('autoApply').onchange = () => orca.postMessage({command: 'save_auto_apply', value: $('autoApply').checked});
 $('scan').onclick = () => send('scan');
 $('findPush').onclick = () => send('settings_scan', {direction: 'push'});
 $('findPull').onclick = () => send('settings_scan', {direction: 'pull'});
@@ -1713,7 +1722,12 @@ document.querySelectorAll('.fam').forEach(a => a.onclick = e => {
 orca.onMessage(m => {
   if (!m) return;
   if (m.printer !== undefined) $('printer').textContent = m.printer;
+  if (m.auto_apply_request) {  // Auto apply saw a new spool: the plugin reads presets when this page asks
+    orca.postMessage({command: 'auto_apply', lanes: m.auto_apply_request});
+    return;
+  }
   if (m.auto !== undefined) $('auto').checked = m.auto;
+  if (m.auto_apply !== undefined) $('autoApply').checked = m.auto_apply;
   if (m.settings_auto !== undefined) $('settingsAuto').value = m.settings_auto;
   if (m.pa_apply !== undefined) $('paApply').checked = m.pa_apply;
   if (m.pa_key !== undefined) {
@@ -3015,6 +3029,7 @@ def load_settings():
     auto = data.get(SETTINGS_AUTO_KEY)
     keys = data.get(PA_KEYS)
     return {AUTO_KEY: data.get(AUTO_KEY) is not False,
+            AUTO_APPLY_KEY: data.get(AUTO_APPLY_KEY) is True,
             SETTINGS_AUTO_KEY: auto if auto in SETTINGS_AUTO_CHOICES else "off",
             PA_KEYS: {h: k for h, k in keys.items() if valid_pa_key(k)} if isinstance(keys, dict) else {},
             PA_APPLY_KEY: data.get(PA_APPLY_KEY) is not False}
@@ -3203,8 +3218,103 @@ class AfterOrcaSync:
                                          "Click OrcaSlicer's Sync once more to get the lane colors back." % changed}
 
 
+def lane_spools(lane_data):
+    """{lane number: spool id or None} from Moonraker's lane_data."""
+    return {slot: spool_id for slot, spool_id, _material, _color in lanes_from_lane_data(lane_data)}
+
+
+def changed_lanes(old, new):
+    """Lane numbers that now hold a spool they didn't hold before. An emptied lane needs no preset."""
+    return sorted(slot for slot, spool_id in new.items() if spool_id is not None and old.get(slot) != spool_id)
+
+
+class AutoApply:
+    """Auto apply: every AUTO_APPLY_INTERVAL seconds the worker reads the printer's lane_data. When a lane holds
+    a different spool than at the last check, the LaneTag page is asked to sync it: presets must be read on the
+    UI thread, and a message to the page is the plugin's way back there. The first check after OrcaSlicer starts
+    (or after Auto apply is turned on) only notes the spools, so an opened project keeps its slots; a switch to a
+    printer with another host syncs every lane."""
+
+    def __init__(self, worker):
+        self.worker = worker
+        self._lock = threading.Lock()
+        self._thread = None
+        self._post = None
+        self.host = None  # the selected printer preset's print_host, as last seen on the UI thread
+        self._pending = False
+        self._baseline = None  # (host, lane_spools) of the last check
+        self.enabled = False
+
+    def attach(self, post, host, enabled):
+        """From the LaneTag page (UI thread): where to post, and the current printer host and setting."""
+        with self._lock:
+            self._post, self.host = post, host
+            if not enabled:
+                self._baseline = None  # turning it on again starts from the spools loaded then
+            self.enabled = enabled
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._loop, name="lanetag-auto-apply", daemon=True)
+                self._thread.start()
+
+    def _loop(self):
+        while True:
+            time.sleep(AUTO_APPLY_INTERVAL)
+            with self._lock:
+                if not self.enabled or not self.host or self._pending or self.worker.syncing or not self._post:
+                    continue
+                self._pending = True
+                host, post = self.host, self._post
+            self.worker.submit(lambda worker: self.check(worker, host), post)
+
+    def check(self, worker, host):
+        """Worker job: compare the lanes with the last check; a reply asks the page to sync the changed ones."""
+        try:
+            try:
+                spools = lane_spools(worker.connect(host).lane_data())
+            except RuntimeError:
+                worker.moonraker = None
+                return None  # printer off or unreachable: try again at the next check
+            with self._lock:
+                if not self.enabled:
+                    return None
+                previous, self._baseline = self._baseline, (host, spools)
+            if previous is None:
+                return None
+            lanes = (sorted(s for s, spool in spools.items() if spool is not None) if previous[0] != host
+                     else changed_lanes(previous[1], spools))
+            return {"auto_apply_request": lanes, "host": host} if lanes else None
+        finally:
+            with self._lock:
+                self._pending = False
+
+
+def run_auto_apply(worker, snap, lanes):
+    """Worker job: sync the lanes Auto apply found with a new spool."""
+    if (snap.get("print_host") or None) != (AUTO_APPLY.host or None):
+        return None  # the printer changed since the check: the next check covers the new one
+    try:
+        moonraker = worker.connect(snap.get("print_host"))
+    except RuntimeError:
+        worker.moonraker = None
+        return None
+    worker.syncing = True
+    try:
+        rows = sync_slots(moonraker, snap, only=set(lanes))
+    finally:
+        worker.syncing = False
+    if not rows:
+        return None
+    changed = sum(r["status"].startswith("Selected") for r in rows)
+    text = "Auto apply: new spool in slot%s %s, %d slot(s) set." % (
+        "s" if len(lanes) > 1 else "", ", ".join(str(r["slot"]) for r in rows), changed)
+    if changed and any(r["status"].startswith("Selected") and "color set" not in r["status"] for r in rows):
+        text += " Click OrcaSlicer's Sync to get the lane colors back."
+    return {"sync": rows, "after_sync": True, "message": text}
+
+
 WORKER = Worker()
 AFTER_SYNC = AfterOrcaSync(WORKER)
+AUTO_APPLY = AutoApply(WORKER)
 JOB_COMMANDS = ("sync", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
                 "pa_read", "pa_write")
 PA_COMMANDS = ("pa_read", "pa_write")
@@ -3248,10 +3358,24 @@ if orca is not None:
                 return
             try:
                 bundle = orca.host.preset_bundle()
-                if command == "status":
+                if self.PAGE_HTML is PAGE and command in ("init", "status", "save_auto_apply"):
+                    settings = load_settings()
+                    if command == "save_auto_apply":
+                        settings[AUTO_APPLY_KEY] = bool(message.get("value"))
+                        save_settings(settings)
+                    AUTO_APPLY.attach(self._post, printer_info(bundle).get("print_host") or "",
+                                      settings[AUTO_APPLY_KEY])
+                if command == "auto_apply":
+                    settings = load_settings()
+                    lanes = [int(n) for n in message.get("lanes") or [] if str(n).isdigit()]
+                    if settings[AUTO_APPLY_KEY] and lanes and not WORKER.syncing:
+                        snap = with_pa(preset_snapshot(bundle), settings)
+                        WORKER.submit(lambda worker: run_auto_apply(worker, snap, lanes), self._post)
+                elif command == "status":
                     info = printer_info(bundle)
                     self._post({"printer": printer_line(info), "pa_key": printer_pa_key(load_settings(), info)})
-                elif command in ("init", "save_auto", "save_settings_auto", "save_pa_key", "save_pa_apply"):
+                elif command in ("init", "save_auto", "save_auto_apply", "save_settings_auto", "save_pa_key",
+                                 "save_pa_apply"):
                     settings = load_settings()
                     info = printer_info(bundle)
                     message_text = "Saved."
@@ -3281,7 +3405,8 @@ if orca is not None:
                         except Exception:
                             pass  # cosmetic: the name only shows in preset lists
                         self._startup_pull(bundle, settings)
-                    reply = {"auto": settings[AUTO_KEY], "settings_auto": settings[SETTINGS_AUTO_KEY],
+                    reply = {"auto": settings[AUTO_KEY], "auto_apply": settings[AUTO_APPLY_KEY],
+                             "settings_auto": settings[SETTINGS_AUTO_KEY],
                              "pa_apply": settings[PA_APPLY_KEY], "pa_key": printer_pa_key(settings, info),
                              "printer": printer_line(info), "done": True,
                              "message": "" if command == "init" else message_text}
@@ -3335,7 +3460,9 @@ if orca is not None:
             try:
                 bundle = orca.host.preset_bundle()
                 if ctx.msg == "printer":
-                    self._post({"printer": printer_line(printer_info(bundle))})
+                    info = printer_info(bundle)
+                    AUTO_APPLY.host = info.get("print_host") or ""
+                    self._post({"printer": printer_line(info)})
                 elif ctx.msg == "filament" and not WORKER.syncing:
                     settings = load_settings()
                     if settings[AUTO_KEY]:

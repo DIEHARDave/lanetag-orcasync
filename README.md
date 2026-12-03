@@ -47,6 +47,17 @@ Selecting a preset resets that slot's color, and plugins can't set slot colors. 
 
 Turn this off with the checkbox in the Sync section of the **LaneTag** tab. **Sync slots now** there still works either way.
 
+## Auto apply
+
+Tick **Auto apply** in the Sync section of the **LaneTag** tab and the plugin watches the printer for you. Every 10 seconds it reads the printer's `lane_data`. When a lane holds a different spool than before, that lane's slot gets the preset for the new spool, the same way **Sync slots now** picks it. Other slots stay as they are.
+
+- The first check after OrcaSlicer starts, or after you tick the box, only notes which spools are loaded. Opening a project doesn't change its slots.
+- When you select a printer preset with another host, every lane is synced at the next check.
+- An emptied lane leaves its slot alone.
+- Lane colors: as with OrcaSlicer's Sync, selecting a preset resets the slot's color on builds without `set_slot_color`; click OrcaSlicer's Sync to get them back.
+
+Auto apply is off by default.
+
 ## Sync slots
 
 1. Run OrcaSlicer's own filament sync first. It sets the number of slots. The printer must be connected: if the sync button does nothing, check that the printer's host includes Moonraker's port, for example `10.0.1.107:7125`.
