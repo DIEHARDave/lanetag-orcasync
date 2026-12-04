@@ -405,6 +405,22 @@ class SettingsSyncTest(unittest.TestCase):
         self.assertEqual(row["native"], {"settings_extruder_temp": 215})
         self.assertNotIn("density", row["native"])  # the preset doesn't set it: Spoolman's stays
 
+    def test_push_copies_a_changed_pressure_advance_to_the_printer_field(self):
+        own = {"Sunlu HS PLA+ 2.0": osp.preset_own_settings({"pressure_advance": ["0.031"]})}
+        fils = [sunlu(1, "HS PLA+ 2.0 Blue", {"orca_pressure_advance": "0.035", "pa_c5": "0.04"}),
+                sunlu(3, "HS PLA+ 2.0 Red", {"orca_pressure_advance": "0.031", "pa_c5": "0.04"})]
+        rows = {r["id"]: r for r in osp.plan_push(fils, SYNC_CANDIDATES, own, "pa_c5")}
+        # Changed in the preset: the printer gets it too.
+        self.assertEqual(rows[1]["extra"]["pa_c5"], "0.031")
+        self.assertIn("pa_c5", rows[1]["changes"])
+        # Unchanged in the preset: the printer's own (measured) value stays.
+        self.assertNotIn("pa_c5", rows[3]["extra"])
+        # Pressure advance turned off in the preset: nothing goes to the printer field.
+        own_off = {"Sunlu HS PLA+ 2.0": osp.preset_own_settings(
+            {"pressure_advance": ["0.031"], "enable_pressure_advance": ["0"]})}
+        rows = osp.plan_push(fils[:1], SYNC_CANDIDATES, own_off, "pa_c5")
+        self.assertNotIn("pa_c5", rows[0]["extra"])
+
     def test_pull_takes_agreed_values_skips_conflicts_and_unpublished_native(self):
         effective = {"Sunlu HS PLA+ 2.0": {"pressure_advance": 0.03, "filament_flow_ratio": 0.98,
                                            "nozzle_temperature": 220, "fan_min_speed": 35}}

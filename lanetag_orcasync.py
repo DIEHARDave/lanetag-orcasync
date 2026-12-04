@@ -752,11 +752,14 @@ def filament_label(fil):
     return " ".join(p for p in (vendor, fil.get("name") or "") if p)
 
 
-def plan_push(filaments, candidates, own_by_preset):
+def plan_push(filaments, candidates, own_by_preset, pa=None):
     """Orca -> Spoolman. One row per Spoolman filament whose preset is a user or bundle preset.
 
     own_by_preset: {preset name: preset_own_settings()}. A row's "extra" holds the extra fields to
     write, None for one to clear (the preset no longer sets it); "native" the Spoolman fields to set.
+    pa: the selected printer's pa_<key> field. A pressure advance the preset changes (it differs from
+    orca_pressure_advance) also goes there, so the printer uses it (LaneTag for Klipper pa_override);
+    a value the printer measured stays until the preset's pressure advance is changed again.
     """
     rows = []
     for fil in filaments:
@@ -772,6 +775,9 @@ def plan_push(filaments, candidates, own_by_preset):
             if not same_setting(kind, want, have):
                 extra[SETTINGS_PREFIX + key] = None if want is None else setting_to_spoolman(kind, want)
                 changes.append(key)
+                if key == "pressure_advance" and pa and want is not None                         and own.get("enable_pressure_advance") is not False                         and not same_setting("float", want, setting_from_spoolman("float", current.get(pa))):
+                    extra[pa] = setting_to_spoolman("float", want)
+                    changes.append(pa)
         for key, (field, kind) in NATIVE_SETTINGS.items():
             if key not in own:
                 continue  # Spoolman's own value (often from its filament database) stays
@@ -929,10 +935,7 @@ def write_printer_pa(moonraker, key, items):
     """Write {"filament_id", "value"} items into pa_<key>, creating the Spoolman field when missing.
     Returns how many filaments were written."""
     field = pa_field(key)
-    fields = moonraker.spoolman("/v1/field/filament") or []
-    if not any(f.get("key") == field for f in fields):
-        moonraker.spoolman("/v1/field/filament/" + field, "POST",
-                           {"name": "PA: %s" % key, "field_type": "float", "order": 200})
+    ensure_pa_field(moonraker, key, key)
     values = {}
     for item in items:
         fil_id, value = item.get("filament_id"), item.get("value")
@@ -942,6 +945,16 @@ def write_printer_pa(moonraker, key, items):
         # Spoolman merges extra: only this printer's field changes.
         moonraker.spoolman("/v1/filament/%d" % fil_id, "PATCH", {"extra": {field: setting_to_spoolman("float", value)}})
     return len(values)
+
+
+def ensure_pa_field(moonraker, key, name):
+    """Create the Spoolman field pa_<key> ("PA: <name>") when missing; returns 1 when it did."""
+    field = pa_field(key)
+    if any(f.get("key") == field for f in moonraker.spoolman("/v1/field/filament") or []):
+        return 0
+    moonraker.spoolman("/v1/field/filament/" + field, "POST",
+                       {"name": "PA: %s" % name, "field_type": "float", "order": 200})
+    return 1
 
 
 def read_printer_pa(moonraker, key):
@@ -1611,7 +1624,11 @@ def ensure_setting_fields(moonraker):
 def sync_scan(moonraker, snap, direction):
     filaments = moonraker.spoolman("/v1/filament") or []
     if direction == "push":
-        return plan_push(filaments, snap["candidates"], own_settings_by_preset(snap))
+        if "pa_saved_key" in snap and "pa_name" not in snap:
+            link = resolve_pa(moonraker, snap)
+            snap["pa_name"] = link["name"] if link else snap["pa_key"]
+        field = pa_field(snap["pa_key"]) if snap.get("pa_key") else None
+        return plan_push(filaments, snap["candidates"], own_settings_by_preset(snap), field)
     return plan_pull(filaments, snap["candidates"], snap["effective"])
 
 
@@ -1624,6 +1641,9 @@ def sync_apply(moonraker, snap, direction, only=None):
         rows = [r for r in rows if (r["id"] if direction == "push" else r["preset_name"]) in keep]
     if direction == "push":
         created = ensure_setting_fields(moonraker) if rows else 0
+        field = pa_field(snap["pa_key"]) if snap.get("pa_key") else None
+        if field and any(field in (r["extra"] or {}) for r in rows):
+            created += ensure_pa_field(moonraker, snap["pa_key"], snap.get("pa_name") or snap["pa_key"])
         written = 0
         for row in rows:
             if not row["changes"]:
@@ -4016,7 +4036,7 @@ if orca is not None:
                 bundle = orca.host.preset_bundle()
                 if bundle.filaments.find_preset(name) is None:
                     return  # not a filament preset
-                snap = settings_snapshot(bundle)
+                snap = with_pa(settings_snapshot(bundle), load_settings())
             except Exception:
                 return
 
