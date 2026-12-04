@@ -856,18 +856,6 @@ PA_HEAD_VAR = re.compile(r"^pa_t(\d+)$")
 PA_KEY_RE = re.compile(r"^[a-z0-9_]{1,40}$")
 PA_KEYS = "pa_keys"  # settings: {print_host: printer key}
 PA_APPLY_KEY = "apply_printer_pa"
-NOZZLE_SUFFIX_RE = re.compile(r"\s*\(?\d+(\.\d+)?\s*mm\s*nozzle\)?\s*$|\s*\(?\d+(\.\d+)?\s*nozzle\)?\s*$", re.IGNORECASE)
-
-
-def default_pa_key(printer_label):
-    """A printer key from the printer preset's name: "Flashforge Creator 5 Pro 0.4 nozzle" ->
-    "flashforge_creator_5_pro". Set your own short one (c5, u1 …) on the LaneTag page."""
-    # OrcaSlicer marks a modified preset with "*" (label "* 1 - Z-Mod - Flashforge …"); a physical
-    # printer's label is "<printer> * <preset>", whose first part names it best.
-    parts = [p.strip() for p in (printer_label or "").split("*") if p.strip()]
-    name = NOZZLE_SUFFIX_RE.sub("", parts[0] if parts else "")
-    key = re.sub(r"[^a-z0-9]+", "_", name.casefold()).strip("_")[:40].rstrip("_")
-    return key or "printer"
 
 
 def valid_pa_key(key):
@@ -968,6 +956,57 @@ def read_printer_pa(moonraker, key):
             if wanted is not None and wanted not in spools:
                 spools[wanted] = moonraker.spoolman("/v1/spool/%d" % wanted, missing_ok=True)
     return plan_printer_pa(heads, lane_spools, spools, pa_field(key))
+
+
+def printer_pa_link(moonraker):
+    """{"key", "name", "record"} the printer reports for its pressure advance field (LaneTag for Klipper
+    0.9 and later: printer.ff_nfc.pressure_advance), or None."""
+    try:
+        status = moonraker.query("ff_nfc")
+    except RuntimeError:
+        return None
+    pa = (status.get("ff_nfc") or {}).get("pressure_advance") or {}
+    key = str(pa.get("key") or "")
+    if not valid_pa_key(key):
+        return None
+    return {"key": key, "name": str(pa.get("name") or key), "record": bool(pa.get("record"))}
+
+
+def resolve_pa(moonraker, snap):
+    """Worker: the printer's pa_<key> into snap. The key picked on the LaneTag page for this printer wins;
+    else the one the printer reports. Neither: not linked (pa_key ""), so no value is guessed.
+    Returns the printer's own link (None when it reports none or was not asked)."""
+    saved = snap.get("pa_saved_key") or ""
+    link = None if saved else printer_pa_link(moonraker)
+    key = saved or (link["key"] if link else "")
+    snap["pa_key"] = key
+    snap["pa_source"] = "saved" if saved else "printer" if link else ""
+    snap["pa_field"] = pa_field(key) if key and snap.get("pa_apply") else ""
+    return link
+
+
+def pa_fields(moonraker):
+    """The pa_<key> fields in Spoolman, each with its name and how many filaments have a value."""
+    fields = [f for f in moonraker.spoolman("/v1/field/filament") or []
+              if str(f.get("key") or "").startswith(PA_FIELD_PREFIX)
+              and valid_pa_key(str(f["key"])[len(PA_FIELD_PREFIX):])]
+    filaments = moonraker.spoolman("/v1/filament") or [] if fields else []
+    rows = []
+    for field in sorted(fields, key=lambda f: f["key"]):
+        count = sum(setting_from_spoolman("float", (fil.get("extra") or {}).get(field["key"])) is not None
+                    for fil in filaments)
+        rows.append({"key": field["key"][len(PA_FIELD_PREFIX):], "name": field.get("name") or field["key"],
+                     "count": count})
+    return rows
+
+
+def pa_link_reply(moonraker, snap):
+    """What the Pressure advance section shows: the printer's own key, the picked one and Spoolman's fields."""
+    link = resolve_pa(moonraker, snap)
+    if snap.get("pa_saved_key"):
+        link = printer_pa_link(moonraker)
+    return {"pa_link": {"printer": link, "key": snap["pa_key"], "source": snap["pa_source"],
+                        "fields": pa_fields(moonraker)}}
 
 
 # Moonraker and Spoolman
@@ -1376,8 +1415,11 @@ def sync_slots(moonraker, snap, keep=None, only=None):
 
     keep(current preset name, candidate) -> True leaves that slot's preset as it is.
     only: lane numbers (1-based, as lanes_from_lane_data gives them) to sync; None syncs every lane.
-    snap["pa_field"] (pa_<printer key>, or empty) also sets each slot's pressure advance.
+    When pressure advance is on (snap["pa_apply"]), each slot's pressure advance comes from the printer's
+    pa_<key> field (resolve_pa).
     """
+    if "pa_saved_key" in snap:
+        resolve_pa(moonraker, snap)
     field = snap.get("pa_field") or ""
     rows = []
     slots = snap["slots"]
@@ -1715,11 +1757,16 @@ The material is Spoolman's material of the spool's filament; the vendor line win
 
 <h2>Pressure advance per printer</h2>
 <p class="note">Keeps one pressure advance per printer on each Spoolman filament, in the field pa_&lt;printer key&gt;.
+With LaneTag for Klipper 0.9 or later (<code>pa_record: True</code>) the printer writes its own auto pressure advance
+results there and reports its key, so <b>Auto</b> links this printer to the right field whatever the printer preset is
+called. Pick a field instead to share another printer's values, or for a printer that reports none.
 <b>Read printer PA</b> takes the values the printer last measured per head (its save_variables pa_t0, pa_t1 …, with
 the spool each head had then). With the box below ticked, Sync slots sets each slot's pressure advance from this
 printer's value, as an unsaved preset edit, so the printer's own calibration can stay off.</p>
-<div class="row"><label>Printer key <input type="text" id="paKey" style="width:160px;min-width:0"></label>
-  <span class="dim" id="paField"></span></div>
+<div class="row"><label>Spoolman field <select id="paKey"><option value="">Auto (from the printer)</option></select></label>
+  <input type="text" id="paNewKey" placeholder="new key: a-z 0-9 _" hidden style="width:150px;min-width:0">
+  <button id="paRefresh">Refresh</button></div>
+<div class="row dim" id="paField"></div>
 <label class="row"><input type="checkbox" id="paApply"> Sync slots sets pressure advance from pa_&lt;printer key&gt;</label>
 <div class="row"><button id="paRead">Read printer PA</button>
   <button id="paWrite" disabled>Write selected to Spoolman</button></div>
@@ -1861,8 +1908,32 @@ $('create').onclick = () => {
   });
   if (items.length) send('create', {items});
 };
-function showPaKey(key) { $('paField').textContent = key ? '→ Spoolman field pa_' + key : ''; }
-$('paKey').onchange = () => orca.postMessage({command: 'save_pa_key', value: $('paKey').value});
+// Pressure advance link: paSaved = the key picked here ("" = Auto), paLink = the pa_link reply.
+let paSaved = '', paLink = null, paHost = null;
+function renderPaKey() {
+  const fields = ((paLink && paLink.fields) || []).slice();
+  const own = paLink && paLink.printer;
+  if (paSaved && !fields.some(f => f.key === paSaved)) fields.push({key: paSaved, name: 'new', count: 0});
+  if (own && !fields.some(f => f.key === own.key)) fields.push({key: own.key, name: 'PA: ' + own.name, count: 0});
+  $('paKey').innerHTML = '<option value="">' + esc(own ? 'Auto: ' + own.name + ' (pa_' + own.key + ')' : 'Auto (from the printer)') +
+    '</option>' + fields.map(f => '<option value="' + esc(f.key) + '">' + esc(f.name) + ' — pa_' + esc(f.key) + ' (' + f.count +
+    ' filament' + (f.count === 1 ? '' : 's') + ')</option>').join('') + '<option value="__new">New key…</option>';
+  if (document.activeElement !== $('paKey')) $('paKey').value = paSaved;
+  $('paNewKey').hidden = true;
+  let text = '';
+  if (paSaved) text = '→ Spoolman field pa_' + paSaved + ' (picked here)';
+  else if (own) text = '→ Spoolman field pa_' + own.key + ', reported by the printer' +
+    (own.record ? '' : '. The printer does not record its results: set pa_record: True in [ff_nfc]');
+  else if (paLink) text = 'Not linked: the printer reports no key (LaneTag for Klipper 0.9 or later does). Pick a field.';
+  $('paField').textContent = text;
+}
+function askPaLink() { orca.postMessage({command: 'pa_link'}); }
+$('paKey').onchange = () => {
+  if ($('paKey').value === '__new') { $('paNewKey').hidden = false; $('paNewKey').focus(); return; }
+  orca.postMessage({command: 'save_pa_key', value: $('paKey').value});
+};
+$('paNewKey').onchange = () => orca.postMessage({command: 'save_pa_key', value: $('paNewKey').value});
+$('paRefresh').onclick = askPaLink;
 $('paApply').onchange = () => orca.postMessage({command: 'save_pa_apply', value: $('paApply').checked});
 $('paRead').onclick = () => send('pa_read');
 $('paWrite').onclick = () => {
@@ -1951,7 +2022,17 @@ document.querySelectorAll('.fam, .site-link').forEach(a => a.onclick = e => {
 });
 orca.onMessage(m => {
   if (!m) return;
-  if (m.printer !== undefined) $('printer').textContent = m.printer;
+  if (m.printer !== undefined) {
+    $('printer').textContent = m.printer;
+    if (paHost !== null && paHost !== m.printer) { paLink = null; askPaLink(); }  // another printer selected
+    paHost = m.printer;
+  }
+  if (m.pa_link !== undefined) {
+    if (m.pa_link) paLink = m.pa_link;
+    if (m.error) status('paStatus', m.error, true);
+    renderPaKey();
+    return;
+  }
   if (m.auto_apply_request) {  // Auto apply saw a new spool: the plugin reads presets when this page asks
     orca.postMessage({command: 'auto_apply', lanes: m.auto_apply_request});
     return;
@@ -1967,11 +2048,8 @@ orca.onMessage(m => {
   if (m.log !== undefined) { $('logText').hidden = false; $('logText').value = m.log || '(empty)'; return; }
   if (m.settings_auto !== undefined) $('settingsAuto').value = m.settings_auto;
   if (m.pa_apply !== undefined) $('paApply').checked = m.pa_apply;
-  if (m.pa_key !== undefined) {
-    if (document.activeElement !== $('paKey')) $('paKey').value = m.pa_key;
-    showPaKey(m.pa_key);
-  }
-  if (m.pa_saved) { status('paStatus', m.message); return; }
+  if (m.pa_key !== undefined && m.pa_key !== paSaved) { paSaved = m.pa_key; renderPaKey(); }
+  if (m.pa_saved) { status('paStatus', m.message); askPaLink(); return; }
   if (m.settings_auto_result) { status('settingsStatus', m.error || m.message, !!m.error); return; }
   if (m.after_sync) {  // a run after OrcaSlicer's Sync, not a reply to this page
     if (m.sync) renderSync(m.sync);
@@ -1993,6 +2071,7 @@ orca.onMessage(m => {
     status(m.settings_rows ? 'settingsStatus' : SECTION[last] || 'syncStatus', m.error || m.message, !!m.error);
 });
 orca.postMessage({command: 'init'});
+askPaLink();
 // The plugin API has no printer-changed event for pages: ask for the selected printer every few seconds.
 setInterval(() => { if (!document.hidden) orca.postMessage({command: 'status'}); }, 3000);
 </script></body></html>"""
@@ -3395,17 +3474,19 @@ def load_settings():
 
 
 def printer_pa_key(settings, info):
-    """The selected printer's key: the one saved for its host, else default_pa_key()."""
-    return settings[PA_KEYS].get(info.get("print_host") or "") or default_pa_key(info.get("printer"))
+    """The key picked on the LaneTag page for the selected printer's host; "" = auto (the printer's own)."""
+    return settings[PA_KEYS].get(info.get("print_host") or "") or ""
 
 
 def with_pa(snap, settings):
-    """snap plus "pa_key", "pa_field" when Sync slots should set pressure advance, and the sync settings
-    "material_map" and "low_stock"."""
+    """snap plus the pressure advance choice ("pa_saved_key", "pa_apply"; the worker resolves the field with
+    resolve_pa) and the sync settings "material_map" and "low_stock"."""
     snap["material_map"] = settings.get(MATERIAL_MAP_KEY) or {}
     snap["low_stock"] = settings.get(LOW_STOCK_KEY, LOW_STOCK_DEFAULT)
-    snap["pa_key"] = printer_pa_key(settings, snap)
-    snap["pa_field"] = pa_field(snap["pa_key"]) if settings[PA_APPLY_KEY] else ""
+    snap["pa_saved_key"] = printer_pa_key(settings, snap)
+    snap["pa_apply"] = bool(settings[PA_APPLY_KEY])
+    snap["pa_key"] = snap["pa_saved_key"]
+    snap["pa_field"] = pa_field(snap["pa_key"]) if snap["pa_key"] and snap["pa_apply"] else ""
     return snap
 
 
@@ -3527,6 +3608,13 @@ def run_command(worker, command, message, snap):
             direction = message.get("direction")
             text = sync_apply(moonraker, snap, direction, message.get("only"))
             return {"settings_rows": [], "settings_direction": direction, "message": text}
+        if command == "pa_link":
+            return pa_link_reply(moonraker, snap)
+        if command in ("pa_read", "pa_write"):
+            resolve_pa(moonraker, snap)
+            if not snap["pa_key"]:
+                return {"pa_rows": [], "message": "Not linked: this printer reports no pressure advance key. "
+                                                  "Pick a Spoolman field above."}
         if command == "pa_read":
             rows = read_printer_pa(moonraker, snap["pa_key"])
             if not rows:
@@ -3666,6 +3754,17 @@ class AutoApply:
                 self._pending = False
 
 
+def run_pa_link(worker, snap):
+    """Worker job for the Pressure advance section. Its reply always carries "pa_link", which the page
+    handles on its own, so a failure shows there and leaves a running command's busy state alone."""
+    try:
+        reply = run_command(worker, "pa_link", {}, snap)
+    except Exception as error:
+        reply = {"pa_link": None, "error": str(error)}
+    log_event("debug", "pa_link", host=snap.get("print_host"), key=snap.get("pa_key"), source=snap.get("pa_source"))
+    return reply
+
+
 def run_auto_apply(worker, snap, lanes):
     """Worker job: sync the lanes Auto apply found with a new spool."""
     if (snap.get("print_host") or None) != (AUTO_APPLY.host or None):
@@ -3709,8 +3808,8 @@ WORKER = Worker()
 AFTER_SYNC = AfterOrcaSync(WORKER)
 AUTO_APPLY = AutoApply(WORKER)
 JOB_COMMANDS = ("sync", "set_remaining", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
-                "pa_read", "pa_write")
-PA_COMMANDS = ("pa_read", "pa_write")
+                "pa_read", "pa_write", "pa_link")
+PA_COMMANDS = ("pa_read", "pa_write", "pa_link")
 SETTINGS_COMMANDS = ("settings_scan", "settings_apply")
 _startup_pull_done = False  # Spoolman -> Orca at start runs once per OrcaSlicer session
 
@@ -3816,8 +3915,14 @@ if orca is not None:
                         save_settings(settings)
                     elif command == "save_pa_key":
                         key = str(message.get("value") or "").strip().casefold()
+                        if key.startswith(PA_FIELD_PREFIX) and valid_pa_key(key[len(PA_FIELD_PREFIX):]):
+                            key = key[len(PA_FIELD_PREFIX):]  # "pa_c5" typed for "c5"
                         if not info.get("print_host"):
                             message_text = "The printer preset has no host to save a key for."
+                        elif not key:
+                            settings[PA_KEYS].pop(info["print_host"], None)
+                            save_settings(settings)
+                            message_text = "Saved: this printer's own key (Auto)."
                         elif not valid_pa_key(key):
                             message_text = "A printer key is 1-40 of a-z, 0-9 and _."
                         else:
@@ -3849,7 +3954,10 @@ if orca is not None:
                         printer_info(bundle) if command in PA_COMMANDS else preset_snapshot(bundle)
                     with_pa(snap, load_settings())
                     self._post({"printer": printer_line(snap)})
-                    WORKER.submit(lambda worker: run_command(worker, command, message, snap), self._post)
+                    if command == "pa_link":
+                        WORKER.submit(lambda worker: run_pa_link(worker, snap), self._post)
+                    else:
+                        WORKER.submit(lambda worker: run_command(worker, command, message, snap), self._post)
             except Exception as error:
                 self._post({"error": str(error), "done": True})
 

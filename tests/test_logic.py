@@ -483,14 +483,53 @@ class FamilyLinksTest(unittest.TestCase):
             self.assertIn(ref, ids)
 
 
+class FakePaMoonraker:
+    """query("ff_nfc") and the Spoolman calls pa_fields() makes."""
+
+    def __init__(self, pa, fields=(), filaments=()):
+        self.pa, self.fields, self.filaments, self.queries = pa, list(fields), list(filaments), 0
+
+    def query(self, *objects):
+        self.queries += 1
+        return {"ff_nfc": {"pressure_advance": self.pa}} if self.pa is not None else {}
+
+    def spoolman(self, path, method="GET", body=None, missing_ok=False):
+        return {"/v1/field/filament": self.fields, "/v1/filament": self.filaments}[path]
+
+
 class PrinterPaTest(unittest.TestCase):
-    def test_default_key_drops_the_nozzle(self):
-        self.assertEqual(osp.default_pa_key("Flashforge Creator 5 Pro 0.4 nozzle"), "flashforge_creator_5_pro")
-        self.assertEqual(osp.default_pa_key("Snapmaker U1 (0.4 nozzle)"), "snapmaker_u1")
-        self.assertEqual(osp.default_pa_key("C5 * Flashforge Creator 5 Pro 0.4 nozzle"), "c5")
-        self.assertEqual(osp.default_pa_key("* 1 - Z-Mod - Flashforge Creator 5 Pro 0.4 nozzle"),
-                         "1_z_mod_flashforge_creator_5_pro")
-        self.assertEqual(osp.default_pa_key(""), "printer")
+    def test_printer_reports_its_key(self):
+        mr = FakePaMoonraker({"key": "c5", "name": "Creator 5", "record": True})
+        snap = {"pa_saved_key": "", "pa_apply": True}
+        link = osp.resolve_pa(mr, snap)
+        self.assertEqual(link, {"key": "c5", "name": "Creator 5", "record": True})
+        self.assertEqual((snap["pa_key"], snap["pa_field"], snap["pa_source"]), ("c5", "pa_c5", "printer"))
+
+    def test_saved_key_wins_without_asking(self):
+        mr = FakePaMoonraker({"key": "u1", "name": "Snapmaker U1"})
+        snap = {"pa_saved_key": "shared", "pa_apply": False}
+        self.assertIsNone(osp.resolve_pa(mr, snap))
+        self.assertEqual((snap["pa_key"], snap["pa_field"], snap["pa_source"]), ("shared", "", "saved"))
+        self.assertEqual(mr.queries, 0)
+
+    def test_not_linked_without_a_key(self):
+        for pa in (None, {"key": "Bad-Key"}):
+            snap = {"pa_saved_key": "", "pa_apply": True}
+            self.assertIsNone(osp.resolve_pa(FakePaMoonraker(pa), snap))
+            self.assertEqual((snap["pa_key"], snap["pa_field"]), ("", ""))
+
+    def test_fields_with_counts(self):
+        mr = FakePaMoonraker(None, fields=[{"key": "pa_c5", "name": "PA: Creator 5"}, {"key": "card_uids"},
+                                           {"key": "pa_u1", "name": "PA: Snapmaker U1"}],
+                             filaments=[{"extra": {"pa_c5": "0.035", "pa_u1": "0.03"}}, {"extra": {"pa_c5": "\"\""}}])
+        self.assertEqual(osp.pa_fields(mr), [{"key": "c5", "name": "PA: Creator 5", "count": 1},
+                                             {"key": "u1", "name": "PA: Snapmaker U1", "count": 1}])
+
+    def test_link_reply(self):
+        mr = FakePaMoonraker({"key": "u1", "name": "Snapmaker U1"}, fields=[])
+        reply = osp.pa_link_reply(mr, {"pa_saved_key": "c5", "pa_apply": True})["pa_link"]
+        self.assertEqual((reply["key"], reply["source"], reply["printer"]["key"], reply["fields"]),
+                         ("c5", "saved", "u1", []))
 
     def test_key_rule(self):
         self.assertTrue(osp.valid_pa_key("c5"))
@@ -706,10 +745,12 @@ class PrinterPaTest(unittest.TestCase):
     def test_with_pa(self):
         settings = {osp.PA_KEYS: {"10.0.1.107": "c5"}, osp.PA_APPLY_KEY: True}
         snap = osp.with_pa({"print_host": "10.0.1.107", "printer": "Flashforge Creator 5 Pro 0.4 nozzle"}, settings)
-        self.assertEqual((snap["pa_key"], snap["pa_field"]), ("c5", "pa_c5"))
+        self.assertEqual((snap["pa_saved_key"], snap["pa_key"], snap["pa_field"]), ("c5", "c5", "pa_c5"))
         settings[osp.PA_APPLY_KEY] = False
+        # No key picked: the worker asks the printer (resolve_pa); no name is guessed from the preset.
         snap = osp.with_pa({"print_host": "10.0.1.173", "printer": "Snapmaker U1 (0.4 nozzle)"}, settings)
-        self.assertEqual((snap["pa_key"], snap["pa_field"]), ("snapmaker_u1", ""))
+        self.assertEqual((snap["pa_saved_key"], snap["pa_key"], snap["pa_field"], snap["pa_apply"]),
+                         ("", "", "", False))
 
 
 class SpoolmanOverrideTest(unittest.TestCase):
