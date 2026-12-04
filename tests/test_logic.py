@@ -712,5 +712,45 @@ class PrinterPaTest(unittest.TestCase):
         self.assertEqual((snap["pa_key"], snap["pa_field"]), ("snapmaker_u1", ""))
 
 
+class SpoolmanOverrideTest(unittest.TestCase):
+    def tearDown(self):
+        osp._spoolman_override = ""
+
+    def test_normalize(self):
+        for text in ("10.0.1.206:7912", "http://10.0.1.206:7912/", " http://10.0.1.206:7912/api/v1 ",
+                     '"http://10.0.1.206:7912/api"'):
+            self.assertEqual(osp.normalize_spoolman_url(text), "http://10.0.1.206:7912", text)
+        self.assertEqual(osp.normalize_spoolman_url("https://home.lan/spoolman/"), "https://home.lan/spoolman")
+        self.assertEqual(osp.normalize_spoolman_url(""), "")
+        self.assertEqual(osp.normalize_spoolman_url(None), "")
+        for bad in ("http://", "10.0.1.206:79x2", "http://h/?a=1"):
+            with self.assertRaises(ValueError, msg=bad):
+                osp.normalize_spoolman_url(bad)
+
+    def test_override_bypasses_moonraker(self):
+        moonraker = osp.Moonraker("http://10.0.1.107:7125")
+        calls = []
+        moonraker._request = lambda path, body=None, missing=None: calls.append(("moonraker", path)) or {
+            "result": {"response": {"id": 1}, "config": {"spoolman": {"server": "http://printer-spoolman:7912"}}}}
+        self.assertEqual(moonraker.spoolman("/v1/spool/1"), {"id": 1})
+        self.assertEqual(moonraker.spoolman_url(), "http://printer-spoolman:7912")
+        self.assertEqual([c[1] for c in calls], ["/server/spoolman/proxy", "/server/config"])
+
+        original = osp.spoolman_direct
+        try:
+            osp.spoolman_direct = lambda base, path, method="GET", body=None, missing_ok=False:                 calls.append(("direct", base + path, method, body)) or {"id": 2}
+            osp._spoolman_override = "http://10.0.1.206:7912"
+            calls.clear()
+            self.assertEqual(moonraker.spoolman("/v1/filament/3", "PATCH", {"extra": {}}), {"id": 2})
+            self.assertEqual(moonraker.spoolman_url(), "http://10.0.1.206:7912")
+            self.assertEqual(calls, [("direct", "http://10.0.1.206:7912/v1/filament/3", "PATCH", {"extra": {}})])
+        finally:
+            osp.spoolman_direct = original
+
+    def test_spoolman_tab_needs_no_printer(self):
+        osp._spoolman_override = "http://10.0.1.206:7912"
+        self.assertEqual(osp.run_command(None, "spoolman", {}, {}), {"spoolman": "http://10.0.1.206:7912"})
+
+
 if __name__ == "__main__":
     unittest.main()

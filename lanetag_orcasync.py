@@ -12,13 +12,14 @@
 """LaneTag OrcaSync (lanetag-orcasync), part of LaneTag.
 
 It adds two tabs to OrcaSlicer's top bar: LaneTag (Sync slots, Create missing presets and Filament ids
-for Spoolman) and Spoolman (Spoolman's web interface, the [spoolman] server of the printer's Moonraker).
+for Spoolman) and Spoolman (Spoolman's web interface, the [spoolman] server of the printer's Moonraker,
+unless the LaneTag tab's Spoolman server setting overrides it for every printer).
 The printer is the host in the selected printer preset's connection settings (print_host). After
 OrcaSlicer's own Sync it also runs Sync slots on the slots that sync filled with a built-in parent.
 
 Sync slots
     Reads lane_data from the printer's Moonraker, asks Spoolman (through Moonraker's
-    /server/spoolman/proxy) about each lane's spool, and selects a filament preset for the
+    /server/spoolman/proxy, or directly when a Spoolman server override is set) about each lane's spool, and selects a filament preset for the
     matching slot (lane 0 is slot 1). Run Orca's own filament sync first so the slot count
     and colors are right; this replaces the generic presets it picks.
 
@@ -982,6 +983,10 @@ LOW_STOCK_DEFAULT = 10
 MATERIAL_MAP_KEY = "material_map"
 LOG_LEVEL_KEY = "log_level"
 LOG_LEVELS = ("off", "info", "debug")
+# Spoolman server override: when set, every printer uses this Spoolman directly instead of the [spoolman]
+# server of its Moonraker (reached through /server/spoolman/proxy). Empty = the printer's own.
+SPOOLMAN_OVERRIDE_KEY = "spoolman_override"
+_spoolman_override = ""  # set by load_settings(); read by Moonraker.spoolman() on the worker thread
 # Automatic settings sync: "off", "push" (Orca -> Spoolman when a filament preset is saved) or "pull"
 # (Spoolman -> Orca when OrcaSlicer starts; the presets load at the start after that).
 SETTINGS_AUTO_KEY = "settings_sync"
@@ -1009,6 +1014,50 @@ def moonraker_candidates(host):
     return [base] if has_port else [base, "%s:%d" % (base, MOONRAKER_PORT)]
 
 
+def normalize_spoolman_url(text):
+    """Spoolman's base address from what the user typed ("" for empty). "10.0.1.206:7912",
+    "http://10.0.1.206:7912/" and "http://10.0.1.206:7912/api/v1" all give "http://10.0.1.206:7912".
+    Raises ValueError when it is no address."""
+    url = (text or "").strip().strip('"').strip()
+    if not url:
+        return ""
+    if not re.match(r"^https?://", url, re.IGNORECASE):
+        url = "http://" + url
+    parts = urllib.parse.urlsplit(url)
+    try:
+        parts.port
+    except ValueError:
+        raise ValueError("Not a valid port in %s" % text)
+    if not parts.hostname or parts.query or parts.fragment:
+        raise ValueError("Not a Spoolman address: %s (for example http://192.168.1.20:7912)" % text)
+    path = re.sub(r"/+$", "", parts.path)
+    path = re.sub(r"/api(/v1)?$", "", path, flags=re.IGNORECASE)
+    return "%s://%s%s" % (parts.scheme.lower(), parts.netloc, path)
+
+
+def spoolman_direct(base, path, method="GET", body=None, missing_ok=False):
+    """Spoolman's JSON answer for an /api path such as "/v1/spool/3", asked directly (no Moonraker)."""
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(base + "/api" + path, data=data, method=method,
+                                     headers={"Content-Type": "application/json"} if data else {})
+    try:
+        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
+            text = response.read().decode("utf-8")
+            return json.loads(text) if text.strip() else None
+    except urllib.error.HTTPError as error:
+        if missing_ok:
+            return None
+        try:
+            detail = json.loads(error.read().decode("utf-8"))
+            detail = detail.get("message") or detail.get("detail") if isinstance(detail, dict) else detail
+        except Exception:
+            detail = None
+        raise RuntimeError("Spoolman at %s answered HTTP %d%s" % (base, error.code, ": %s" % detail if detail else ""))
+    except (urllib.error.URLError, OSError) as error:
+        raise RuntimeError("Cannot reach Spoolman at %s (the Spoolman server set on the LaneTag tab): %s"
+                           % (base, getattr(error, "reason", error)))
+
+
 class Moonraker:
     def __init__(self, url):
         self.url = (url or "").strip().rstrip("/")
@@ -1030,11 +1079,14 @@ class Moonraker:
                                                      "connection settings, or a Moonraker URL under More tools")
 
     def spoolman_url(self):
-        """Spoolman's web address from Moonraker's [spoolman] server setting."""
+        """Spoolman's web address: the Spoolman server override if set, else Moonraker's [spoolman] server."""
+        if _spoolman_override:
+            return _spoolman_override
         config = self._request("/server/config").get("result", {}).get("config", {})
         server = ((config.get("spoolman") or {}).get("server") or "").strip().rstrip("/")
         if not server:
-            raise RuntimeError("This printer's Moonraker has no [spoolman] server")
+            raise RuntimeError("This printer's Moonraker has no [spoolman] server: add one, or set a Spoolman "
+                               "server on the LaneTag tab")
         return server
 
     def _request(self, path, body=None, missing=None):
@@ -1063,6 +1115,8 @@ class Moonraker:
         return self._request(path).get("result", {}).get("status") or {}
 
     def spoolman(self, path, method="GET", body=None, missing_ok=False):
+        if _spoolman_override:  # the user's Spoolman server wins over the printer's [spoolman] server
+            return spoolman_direct(_spoolman_override, path, method, body, missing_ok)
         request = {"use_v2_response": True, "request_method": method, "path": path}
         if body is not None:
             request["body"] = body
@@ -1709,6 +1763,17 @@ is left unticked. Matches use the presets of the printer selected now.</p>
 <table id="idTable" hidden><thead><tr><th></th><th>Spoolman filament</th><th>Preset</th><th>Id</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="idStatus"></div>
 
+<h2>Spoolman server</h2>
+<p class="note">Leave this empty to use the Spoolman of the printer selected in OrcaSlicer: the <code>[spoolman]</code>
+server in that printer's <code>moonraker.conf</code>, reached through Moonraker. <b>An address here overrides that
+for every printer:</b> the plugin, and the Spoolman tab, then talk to this Spoolman directly and ignore the printer's
+own <code>[spoolman]</code> entry. The lanes still come from the printer, so their spool ids must be spools in this
+Spoolman.</p>
+<div class="row"><input type="text" id="spoolmanUrl" placeholder="empty = the printer's [spoolman] server, e.g. http://192.168.1.20:7912"
+  style="flex:1;min-width:280px" spellcheck="false">
+  <button id="saveSpoolman">Save</button> <button id="clearSpoolman">Clear</button></div>
+<div class="status" id="spoolmanStatus"></div>
+
 <h2>Diagnostics</h2>
 <p class="note">Sync, Auto apply and errors are written to events.jsonl next to the plugin's settings. Attach the log
 when you report a problem.</p>
@@ -1749,6 +1814,10 @@ $('autoApply').onchange = () => orca.postMessage({command: 'save_auto_apply', va
 $('lowStock').onchange = () => orca.postMessage({command: 'save_low_stock', value: $('lowStock').value});
 $('saveMap').onclick = () => orca.postMessage({command: 'save_material_map', value: $('materialMap').value});
 $('logLevel').onchange = () => orca.postMessage({command: 'save_log_level', value: $('logLevel').value});
+$('saveSpoolman').onclick = () => { status('spoolmanStatus', 'Checking…');
+  orca.postMessage({command: 'save_spoolman', value: $('spoolmanUrl').value}); };
+$('clearSpoolman').onclick = () => { $('spoolmanUrl').value = ''; status('spoolmanStatus', 'Checking…');
+  orca.postMessage({command: 'save_spoolman', value: ''}); };
 $('logShow').onclick = () => orca.postMessage({command: 'log_read'});
 $('logClear').onclick = () => orca.postMessage({command: 'log_clear'});
 $('scan').onclick = () => send('scan');
@@ -1891,6 +1960,8 @@ orca.onMessage(m => {
   if (m.auto_apply !== undefined) $('autoApply').checked = m.auto_apply;
   if (m.low_stock !== undefined) $('lowStock').value = m.low_stock;
   if (m.log_level !== undefined) $('logLevel').value = m.log_level;
+  if (m.spoolman_override !== undefined && document.activeElement !== $('spoolmanUrl')) $('spoolmanUrl').value = m.spoolman_override;
+  if (m.spoolman_saved) { status('spoolmanStatus', m.error || m.message, !!m.error); return; }
   if (m.material_map !== undefined && document.activeElement !== $('materialMap')) $('materialMap').value = m.material_map;
   if (m.map_saved) { status('mapStatus', m.message); return; }
   if (m.log !== undefined) { $('logText').hidden = false; $('logText').value = m.log || '(empty)'; return; }
@@ -3223,7 +3294,8 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 <p id="msg">Looking up Spoolman through the selected printer's Moonraker …</p>
 <p class="dim" id="printer"></p>
 <div class="help" id="help" hidden>
-<p>This tab opens the Spoolman that the <b>printer selected in OrcaSlicer</b> uses. It works when:</p>
+<p>This tab opens the Spoolman that the <b>printer selected in OrcaSlicer</b> uses, unless a Spoolman server is set
+under <b>Spoolman server</b> on the LaneTag tab: that address overrides every printer's own. Without it, this tab works when:</p>
 <ol>
 <li>The printer preset has the printer's address: the printer's <b>Connection</b> settings (the Wi-Fi icon next to the
   printer), host <code>192.168.x.x:7125</code> or <code>192.168.x.x</code>.</li>
@@ -3298,12 +3370,16 @@ def _settings_path():
 
 
 def load_settings():
-    global _log_level
+    global _log_level, _spoolman_override
     data = _read_json(_settings_path()) or {}
     auto = data.get(SETTINGS_AUTO_KEY)
     low, mapping = data.get(LOW_STOCK_KEY), data.get(MATERIAL_MAP_KEY)
     level = data.get(LOG_LEVEL_KEY) if data.get(LOG_LEVEL_KEY) in LOG_LEVELS else "info"
     _log_level = level
+    try:
+        _spoolman_override = normalize_spoolman_url(data.get(SPOOLMAN_OVERRIDE_KEY))             if isinstance(data.get(SPOOLMAN_OVERRIDE_KEY), str) else ""
+    except ValueError:
+        _spoolman_override = ""
     keys = data.get(PA_KEYS)
     return {AUTO_KEY: data.get(AUTO_KEY) is not False,
             AUTO_APPLY_KEY: data.get(AUTO_APPLY_KEY) is True,
@@ -3314,7 +3390,8 @@ def load_settings():
             else LOW_STOCK_DEFAULT,
             MATERIAL_MAP_KEY: {str(k): str(v) for k, v in mapping.items() if str(k).strip() and str(v).strip()}
             if isinstance(mapping, dict) else {},
-            LOG_LEVEL_KEY: level}
+            LOG_LEVEL_KEY: level,
+            SPOOLMAN_OVERRIDE_KEY: _spoolman_override}
 
 
 def printer_pa_key(settings, info):
@@ -3394,6 +3471,8 @@ class Worker:
 
 
 def run_command(worker, command, message, snap):
+    if command == "spoolman" and _spoolman_override:
+        return {"spoolman": _spoolman_override}
     try:
         moonraker = worker.connect(snap.get("print_host"))
     except RuntimeError:
@@ -3612,6 +3691,20 @@ def run_auto_apply(worker, snap, lanes):
     return {"sync": rows, "after_sync": True, "message": text}
 
 
+def spoolman_test(base):
+    """Saved-override reply: which Spoolman answers now. Worker thread."""
+    if not base:
+        return {"spoolman_saved": True, "message": "Cleared: each printer uses the Spoolman server set in its "
+                                                   "Moonraker ([spoolman] server)."}
+    try:
+        info = spoolman_direct(base, "/v1/info") or {}
+    except RuntimeError as error:
+        return {"spoolman_saved": True, "error": "Saved, but %s" % error}
+    return {"spoolman_saved": True, "message": "Saved. Spoolman %s answers at %s. Every printer now uses it, not "
+                                               "the [spoolman] server in its Moonraker."
+                                               % (info.get("version") or "", base)}
+
+
 WORKER = Worker()
 AFTER_SYNC = AfterOrcaSync(WORKER)
 AUTO_APPLY = AutoApply(WORKER)
@@ -3678,6 +3771,19 @@ if orca is not None:
                     if command == "log_clear":
                         clear_log()
                     self._post({"log": read_log(), "done": True})
+                elif command == "save_spoolman":
+                    settings = load_settings()
+                    try:
+                        value = normalize_spoolman_url(message.get("value"))
+                    except ValueError as error:
+                        self._post({"spoolman_saved": True, "error": str(error),
+                                    "spoolman_override": settings[SPOOLMAN_OVERRIDE_KEY]})
+                        return
+                    settings[SPOOLMAN_OVERRIDE_KEY] = value
+                    save_settings(settings)
+                    load_settings()  # applies the override
+                    self._post({"spoolman_override": value})
+                    WORKER.submit(lambda worker: spoolman_test(value), self._post)
                 elif command in ("init", "save_auto", "save_auto_apply", "save_settings_auto", "save_pa_key",
                                  "save_pa_apply", "save_low_stock", "save_material_map", "save_log_level"):
                     settings = load_settings()
@@ -3726,6 +3832,7 @@ if orca is not None:
                         self._startup_pull(bundle, settings)
                     reply = {"auto": settings[AUTO_KEY], "auto_apply": settings[AUTO_APPLY_KEY],
                              "low_stock": settings[LOW_STOCK_KEY], "log_level": settings[LOG_LEVEL_KEY],
+                             "spoolman_override": settings[SPOOLMAN_OVERRIDE_KEY],
                              "material_map": format_material_map(settings[MATERIAL_MAP_KEY]),
                              "settings_auto": settings[SETTINGS_AUTO_KEY],
                              "pa_apply": settings[PA_APPLY_KEY], "pa_key": printer_pa_key(settings, info),

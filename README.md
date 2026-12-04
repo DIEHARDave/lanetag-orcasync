@@ -19,7 +19,7 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 
 - An OrcaSlicer build with Python plugins (2.5 alpha or later).
 - A printer whose Moonraker publishes `lane_data` with a `spool_id` per lane, for example through AFC, zmod_afclite, [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper), [LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag), Happy Hare or HelixScreen.
-- Moonraker with a `[spoolman]` section. The plugin reaches Spoolman only through Moonraker's `/server/spoolman/proxy`.
+- Moonraker with a `[spoolman]` section. The plugin reaches Spoolman through Moonraker's `/server/spoolman/proxy`, unless you set a Spoolman server on the LaneTag tab (see [Spoolman server](#spoolman-server)).
 
 ## Install
 
@@ -33,11 +33,19 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 Then restart OrcaSlicer. Two tabs appear in the top bar, next to Device:
 
 - **LaneTag**: Sync slots at the top, then Create missing presets and Filament ids for Spoolman.
-- **Spoolman**: Spoolman's own web interface. The address comes from the `[spoolman]` server setting of the printer's Moonraker.
+- **Spoolman**: Spoolman's own web interface. The address comes from the `[spoolman]` server setting of the printer's Moonraker, or from the Spoolman server setting when one is set.
 
 The plugin talks to the host in the selected printer preset's connection settings (`print_host`), so it follows whichever printer you select. A host without a port is tried on port 80 (Mainsail's or Fluidd's nginx) and then on 7125. Set the host in the printer preset's connection settings.
 
 OrcaSlicer asks once for permission to reach each host, once to write the preset bundle and once to run a background thread.
+
+## Spoolman server
+
+By default the plugin uses the Spoolman of the selected printer: the `server` in the `[spoolman]` section of that printer's `moonraker.conf`, reached through Moonraker.
+
+Under **Spoolman server** on the LaneTag tab you can type a Spoolman address instead, for example `http://192.168.1.20:7912`. **This address overrides the `[spoolman]` entry of every printer.** The plugin and the Spoolman tab then talk to that Spoolman directly, and the printer's own `[spoolman]` setting is ignored. Save checks that Spoolman answers; Clear goes back to each printer's own entry.
+
+The lanes and their spool ids still come from the printer's `lane_data`, so the ids must be spools in the Spoolman you set.
 
 ## One Sync button
 
