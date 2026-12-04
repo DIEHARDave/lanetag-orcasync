@@ -7,7 +7,7 @@
 
 **Formerly Orca Spoolman Presets (orca_spoolman_presets).** The repository was renamed; GitHub forwards the old address.
 
-An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman](https://github.com/Donkie/Spoolman). Part of the LaneTag family: [LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag) (Wi-Fi reader) and [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) (USB reader) put a spool in each lane, and this plugin puts your matching preset in OrcaSlicer's slots.
+An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman](https://github.com/Donkie/Spoolman). Part of the LaneTag family: [LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag) (Wi-Fi reader) and [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) (USB reader) put a spool in each lane, [LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen) does it from the printer's touch screen, and this plugin puts your matching preset in OrcaSlicer's slots. All LaneTag projects: [projects.die-hard.net/lanetag](https://projects.die-hard.net/lanetag).
 
 **Get it on Orca Cloud:** [cloud.orcaslicer.com/p/4ba12bf4a5aa](https://cloud.orcaslicer.com/p/4ba12bf4a5aa) adds it to OrcaSlicer in a few clicks.
 

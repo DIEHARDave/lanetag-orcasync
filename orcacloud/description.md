@@ -17,4 +17,6 @@ Your own filament presets in OrcaSlicer's slots, from the Spoolman spools loaded
 
 Source, documentation and issues: https://github.com/DIEHARDave/lanetag-orcasync
 
+All LaneTag projects: https://projects.die-hard.net/lanetag
+
 LaneTag OrcaSync is not affiliated with OrcaSlicer or Spoolman.
