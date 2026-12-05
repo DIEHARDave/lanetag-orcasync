@@ -1862,9 +1862,11 @@ def export_choices(value):
     """Bed leveling, timelapse and auto PA choices from settings or the window, defaults filled in."""
     value = value if isinstance(value, dict) else {}
     auto_pa = value.get("auto_pa")
+    adaptive = value.get("adaptive")
     return {"bed_level": bool(value.get("bed_level", EXPORT_DEFAULTS["bed_level"])),
             "timelapse": bool(value.get("timelapse", EXPORT_DEFAULTS["timelapse"])),
-            "auto_pa": auto_pa if auto_pa in AUTO_PA_CHOICES else EXPORT_DEFAULTS["auto_pa"]}
+            "auto_pa": auto_pa if auto_pa in AUTO_PA_CHOICES else EXPORT_DEFAULTS["auto_pa"],
+            "adaptive": None if adaptive is None else bool(adaptive)}  # Kiln mesh area; None: the printer's
 
 
 def is_u1_printer(model):
@@ -1875,6 +1877,11 @@ def is_u1_printer(model):
 def is_c5_printer(model):
     """The printer preset's printer_model names a Flashforge Creator 5 (Pro)."""
     return bool(re.search(r"\bCreator\s*5\b", str(model or ""), re.IGNORECASE))
+
+
+def is_kiln_printer(model):
+    """The printer preset's printer_model names an AD5X (Kiln OS runs on it; the printer itself says which)."""
+    return bool(re.search(r"\bAD5X\b", str(model or ""), re.IGNORECASE))
 
 
 def is_zmod_printer(model):
@@ -2170,6 +2177,360 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
         "on" if choices["timelapse"] else "off", auto_pa, note), answer
 
 
+# Kiln export (Kiln OS: Flashforge AD5X with the IFS, and KILN_AFC). Ported from the Kiln IFS Tool Map plugin
+# (kiln-orca, GPLv3: Kiln OS / djvalic, AFC lanes and print options by DIEHARDave). Kiln needs nothing on the
+# printer for it: the file itself carries the map, as Kiln IFS Tool Map writes it:
+#   IFS_MAP_TOOL TOOL=<t> SLOT=<s>            Kiln's own IFS (tools T0-T3)
+#   SET_MAP LANE=<lane> MAP=T<t>              AFC (KILN_AFC); AFC_ADD_MAPPING for a tool AFC lacks; an
+#                                             IFS_MAP_TOOL line first for a lane of an IFS unit
+# plus LEVEL= / ADAPTIVE= on the PRINT_START line (bed mesh, mesh area) and TIMELAPSE_TAKE_FRAME at each
+# layer change. Without AFC a file using T4+ has those tools renumbered onto free T0-T3.
+
+KILN_TOOLS = (0, 1, 2, 3)
+KILN_MARK = "; lanetag-kiln"
+KILN_MARKS = (KILN_MARK, "; kiln-orca")  # an earlier Kiln IFS Tool Map block is replaced too
+KILN_START_LINE = re.compile(r"^\s*PRINT_START\b", re.IGNORECASE)
+KILN_FRAME_LINE = re.compile(r"^\s*TIMELAPSE_TAKE_FRAME\b", re.IGNORECASE)
+
+
+def kiln_target(moonraker):
+    """"kiln" when the printer runs Kiln OS (Klipper object ifs_materials, no Zmod zmod_color), else None.
+    Returns (target, objects)."""
+    try:
+        objects = moonraker._request("/printer/objects/list").get("result", {}).get("objects") or []
+    except RuntimeError:
+        return None, []
+    return ("kiln" if "ifs_materials" in objects and "zmod_color" not in objects else None), objects
+
+
+def kiln_config_list(lines, key):
+    """Values of an OrcaSlicer config comment "; key = a;b;c" (last wins)."""
+    pat = re.compile(r"^;\s*" + re.escape(key) + r"\s*=\s*(.*)$")
+    found = None
+    for line in lines:
+        m = pat.match(line)
+        if m:
+            found = m.group(1).strip()
+    if found is None:
+        return []
+    sep = ";" if ";" in found or "," not in found else ","
+    return [v.strip().strip('"') for v in found.split(sep)]
+
+
+def kiln_renumber_tools(lines, tools, keep=KILN_TOOLS):
+    """Move tools above T3 onto free numbers T0-T3 for Kiln's own IFS (no AFC), which knows T0-T3 only.
+    Returns (lines, {old: new}); LookupError when the file uses more tools than there are. Rewrites T<n>
+    commands, PRINT_START/START_PRINT TOOL=, and swaps the entries of every per-filament config list."""
+    high = [t for t in tools if t not in keep]
+    if not high:
+        return lines, {}
+    if len(tools) > len(keep):
+        raise LookupError("the file uses %d tools (%s); without AFC the IFS takes %d (T%d-T%d)"
+                          % (len(tools), ", ".join("T%d" % t for t in tools), len(keep), keep[0], keep[-1]))
+    free = [t for t in keep if t not in tools]
+    ren = dict(zip(high, free))
+    nfil = len(kiln_config_list(lines, "filament_colour"))
+    tcmd = re.compile(r"^(\s*T)([0-9]+)\b")
+    tool = re.compile(r"^(\s*(?:PRINT_START|START_PRINT)\b.*\bTOOL=)([0-9]+)\b", re.IGNORECASE)
+    conf = re.compile(r"^(;\s*(?:filament[^=;]*|default_filament_colour|nozzle_temperature(?:_initial_layer)?"
+                      r"|[a-z_]*_plate_temp(?:_initial_layer)?)\s*=\s*)(.*?)(\s*)$")
+    out = []
+    for line in lines:
+        if line.startswith(";"):
+            m = conf.match(line)
+            if m and nfil > 1:
+                raw = m.group(2)
+                sep = ";" if ";" in raw or "," not in raw else ","
+                items = [v.strip() for v in raw.split(sep)]
+                if len(items) == nfil and max(ren) < nfil:
+                    for a, b in ren.items():
+                        items[a], items[b] = items[b], items[a]
+                    join = sep + " " if (sep + " ") in raw else sep
+                    line = m.group(1) + join.join(items) + m.group(3)
+            out.append(line)
+            continue
+        m = tcmd.match(line) or tool.match(line)
+        if m and int(m.group(2)) in ren:
+            line = m.group(1) + str(ren[int(m.group(2))]) + line[m.end(2):]
+        out.append(line)
+    return out, ren
+
+
+def kiln_strip_previous(lines):
+    """Drop a map block an earlier run (this step or Kiln IFS Tool Map) added."""
+    out, skip = [], False
+    for line in lines:
+        if any(line.startswith(mark + " start") for mark in KILN_MARKS):
+            skip = True
+            continue
+        if skip and any(line.startswith(mark + " end") for mark in KILN_MARKS):
+            skip = False
+            continue
+        if not skip:
+            out.append(line)
+    return out
+
+
+def kiln_file_options(lines):
+    """(LEVEL= on the PRINT_START line: 0/1, None if not set, "none" without a PRINT_START line;
+    ADAPTIVE= there: 0/1 or None; the file takes timelapse frames)."""
+    level, adaptive = "none", None
+    for line in lines:
+        if KILN_START_LINE.match(line):
+            code = line.split(";", 1)[0]
+            m = re.search(r"\bLEVEL=(\d)", code, re.IGNORECASE)
+            level = int(m.group(1)) if m else None
+            m = re.search(r"\bADAPTIVE=(\d)", code, re.IGNORECASE)
+            adaptive = int(m.group(1)) if m else None
+            break
+    return level, adaptive, any(KILN_FRAME_LINE.match(x) for x in lines)
+
+
+def kiln_set_param(code, name, value):
+    pat = r"\b" + name + r"=\S*"
+    if re.search(pat, code, re.IGNORECASE):
+        return re.sub(pat, "%s=%s" % (name, value), code, flags=re.IGNORECASE)
+    return code.rstrip() + " %s=%s" % (name, value)
+
+
+def kiln_apply_options(lines, level=None, timelapse=None, adaptive=None):
+    """LEVEL= / ADAPTIVE= on the PRINT_START line (None leaves it); TIMELAPSE_TAKE_FRAME after every
+    ";LAYER_CHANGE" (True) or removed (False; None leaves it)."""
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    out, frames = [], any(KILN_FRAME_LINE.match(x) for x in lines)
+    done = level is None and adaptive is None
+    for line in lines:
+        if timelapse is False and KILN_FRAME_LINE.match(line):
+            continue
+        if not done and KILN_START_LINE.match(line):
+            done = True
+            code, sep, comment = line.rstrip("\r\n").partition(";")
+            if level is not None:
+                code = kiln_set_param(code, "LEVEL", level)
+            if adaptive is not None:
+                code = kiln_set_param(code, "ADAPTIVE", adaptive)
+            line = code.rstrip() + (" " + sep + comment if sep else "") + newline
+        out.append(line)
+        if timelapse and not frames and line.startswith(";LAYER_CHANGE"):
+            out.append("TIMELAPSE_TAKE_FRAME" + newline)
+    return out
+
+
+def kiln_spool(moonraker, spool_id):
+    """(spool name, material, color) of a Spoolman spool, blanks when Spoolman can't say."""
+    try:
+        spool = moonraker.spoolman("/v1/spool/%d" % spool_id, missing_ok=True) or {}
+    except RuntimeError:
+        spool = {}
+    fil = spool.get("filament") or {}
+    vendor = (fil.get("vendor") or {}).get("name") or ""
+    return (" ".join(p for p in (vendor, fil.get("name") or "") if p), fil.get("material") or "",
+            normalize_color(fil.get("color_hex")))
+
+
+def kiln_printer(moonraker, objects):
+    """What the Kiln printer holds: {"afc", "lanes" (window lanes, numbered from 1), "names" (number -> AFC
+    lane name), "ifs" (AFC lane name -> IFS slot), "maps" (AFC lane name -> [T<n>]), "multi", "extras"}."""
+    info = {"afc": False, "lanes": [], "names": {}, "ifs": {}, "maps": {}, "multi": False}
+    spools = {}
+    if "AFC" in objects:
+        afc = moonraker.query("AFC").get("AFC") or {}
+        names = list(afc.get("lanes") or [])
+        if names:
+            info.update(afc=True, multi=bool(afc.get("multiple_tool_mapping")))
+            want = {}
+            for obj in objects:
+                kind, _, name = obj.partition(" ")
+                if name in names and kind.startswith("AFC_"):
+                    want.setdefault(name, obj)
+            status = moonraker.query(*want.values()) if want else {}
+            for n, name in enumerate(names, 1):
+                ln = status.get(want.get(name, ""), {}) or {}
+                maps = ln.get("map") or []
+                maps = [maps] if isinstance(maps, str) else maps
+                info["names"][n] = name
+                info["maps"][name] = [str(m).upper() for m in maps if m]
+                if str(ln.get("unit") or "").upper().startswith("IFS") and isinstance(ln.get("lane"), int):
+                    info["ifs"][name] = ln["lane"]
+                spool = ln.get("spool_id")
+                info["lanes"].append({"lane": n, "name": name, "material": ln.get("material") or "",
+                                      "color": normalize_color(ln.get("color")),
+                                      "loaded": bool(ln.get("load") or ln.get("tool_loaded")),
+                                      "spool": spool if isinstance(spool, int) and spool > 0 else None,
+                                      "spool_name": ""})
+    if not info["afc"]:
+        status = moonraker.query("ifs_materials", "ifs")
+        slots = (status.get("ifs_materials") or {}).get("slots") or {}
+        ifs = status.get("ifs") or {}
+        present = None
+        if ifs.get("connected") and ifs.get("loaded_channels") is not None:
+            present = set(ifs["loaded_channels"])
+        try:
+            for number, spool_id, _material, _color in lanes_from_lane_data(moonraker.lane_data()):
+                if spool_id:
+                    spools[number] = spool_id
+        except RuntimeError:
+            pass
+        for n in (1, 2, 3, 4):
+            slot = slots.get(str(n)) or slots.get(n) or {}
+            spool = slot.get("spool_id")
+            spool = spool if isinstance(spool, int) and spool > 0 else spools.get(n)
+            info["lanes"].append({"lane": n, "name": "slot %d" % n, "material": slot.get("type") or "",
+                                  "color": normalize_color(slot.get("color")),
+                                  "loaded": (n in present) if present is not None else bool(slot.get("type")),
+                                  "spool": spool, "spool_name": ""})
+    for lane in info["lanes"]:
+        if lane["spool"]:
+            name, material, color = kiln_spool(moonraker, lane["spool"])
+            lane.update(spool_name=name, material=material or lane["material"], color=color or lane["color"])
+    info["extras"] = kiln_extras(moonraker, objects)
+    return info
+
+
+def kiln_extras(moonraker, objects):
+    """{"mesh", "adaptive": PRINT_START's mesh_every_print / adaptive_mesh (None: no PRINT_START macro),
+    "timelapse": None without the timelapse plugin, else Moonraker's timelapse "enabled" setting}."""
+    extras = {"mesh": None, "adaptive": None, "timelapse": None}
+    if "gcode_macro PRINT_START" in objects:
+        try:
+            ps = moonraker.query("gcode_macro PRINT_START").get("gcode_macro PRINT_START") or {}
+            extras["mesh"] = int(ps.get("mesh_every_print", 1) or 0)
+            extras["adaptive"] = int(ps.get("adaptive_mesh", 1) or 0)
+        except (RuntimeError, TypeError, ValueError):
+            pass
+    if "gcode_macro TIMELAPSE_TAKE_FRAME" in objects:
+        try:
+            extras["timelapse"] = bool((moonraker._request("/machine/timelapse/settings").get("result")
+                                        or {}).get("enabled"))
+        except RuntimeError:
+            extras["timelapse"] = False
+    return extras
+
+
+def kiln_job(moonraker, info, lines, title, choices):
+    """The export window's job for a Kiln printer (export_job's shape) from kiln_printer's info, plus
+    "info" (kept out of the window: the AFC names and maps the file's lines need)."""
+    level, adaptive, frames = kiln_file_options(lines)
+    extras = info["extras"]
+    choices = export_choices(choices)
+    if choices["adaptive"] is None:
+        default = adaptive if adaptive is not None else extras["adaptive"]
+        choices["adaptive"] = bool(1 if default is None else default)
+    show = {"bed_level": level != "none", "adaptive": level != "none"
+            and (adaptive is not None or extras["adaptive"] is not None),
+            "timelapse": extras["timelapse"] is not None}
+    lanes = [dict(lane) for lane in info["lanes"]]
+    return {"title": title, "printer": moonraker.url, "printer_name": "Kiln",
+            "lane_word": "Lane" if info["afc"] else "Slot", "auto_pa": False, "show": show,
+            "timelapse_off": extras["timelapse"] is False, "thumbnail": gcode_thumbnail(lines),
+            "tools": plan_map(gcode_tools(lines), lanes), "lanes": lanes, "choices": choices,
+            "print_setup": True, "info": info}
+
+
+def kiln_map_lines(picks, tools, info):
+    """(G-code lines, problems) sending each tool to its picked lane. picks: {tool: lane number}."""
+    out, problems = [], []
+    current = {m: name for name, maps in info["maps"].items() for m in maps}
+    taken = {}
+    for tool in tools:
+        lane = picks.get(tool)
+        if not lane:
+            problems.append("T%d: no %s picked" % (tool, "lane" if info["afc"] else "slot"))
+            continue
+        if not info["afc"]:
+            out.append("IFS_MAP_TOOL TOOL=%d SLOT=%d\n" % (tool, lane))
+            continue
+        name = info["names"].get(lane)
+        tcmd = "T%d" % tool
+        if name is None:
+            problems.append("%s: lane %d is not on the printer" % (tcmd, lane))
+            continue
+        if name in taken and not info["multi"]:
+            problems.append("%s and T%d both print from %s: AFC needs [AFC] enable_multiple_mapping: True "
+                            "for that" % (tcmd, taken[name], name))
+            continue
+        if tcmd not in current and not info["multi"]:
+            problems.append("AFC has no %s: adding it needs [AFC] enable_multiple_mapping: True" % tcmd)
+            continue
+        taken.setdefault(name, tool)
+        # Kiln's tool map first: KILN_AFC copies a change of it into AFC, so both have to agree.
+        if name in info["ifs"] and tool in KILN_TOOLS:
+            out.append("IFS_MAP_TOOL TOOL=%d SLOT=%d\n" % (tool, info["ifs"][name]))
+        if tcmd in current:
+            out.append("SET_MAP LANE=%s MAP=%s\n" % (name, tcmd))
+        else:
+            out.append("AFC_ADD_MAPPING LANE=%s MAPPING=%s\n" % (name, tcmd))
+    return out, problems
+
+
+def kiln_export_options(path, moonraker, objects, choices, review=None, title=""):
+    """Write the Kiln map and print options into the G-code at path; export_print_options' contract."""
+    with open(path, "r", encoding="utf-8", errors="replace", newline="") as handle:
+        lines = kiln_strip_previous(handle.readlines())
+    title = title or os.path.basename(path)
+    info = kiln_printer(moonraker, objects)
+    renamed = {}
+    if not info["afc"]:
+        tools = [t["tool"] for t in gcode_tools(lines)]
+        try:
+            lines, renamed = kiln_renumber_tools(lines, tools)
+        except LookupError as error:
+            return False, str(error), None
+    job = kiln_job(moonraker, info, lines, title, choices)
+    if not job["tools"]:
+        return True, "no tools used: file unchanged", None
+    picks = {row["tool"]: row["lane"] for row in job["tools"] if row["lane"]}
+    choices, answer, action = job["choices"], None, "apply"
+    if review is not None:
+        def refresh():
+            job.update(kiln_job(moonraker, kiln_printer(moonraker, objects), lines, title, choices))
+            return {k: v for k, v in job.items() if k != "info"}
+        action, data = review({k: v for k, v in job.items() if k != "info"}, refresh)
+        if action == "cancel":
+            return False, data, None
+        if action != "auto":
+            data = data if isinstance(data, dict) else {}
+            choices = export_choices(data.get("choices") or choices)
+            if choices["adaptive"] is None:
+                choices["adaptive"] = job["choices"]["adaptive"]
+            answer = {"choices": choices, "window_off": bool(data.get("window_off"))}
+            if action == "apply":
+                picks = clean_picks(data.get("map"), {row["tool"] for row in job["tools"]})
+    show = job["show"]
+    level = int(bool(choices["bed_level"])) if show["bed_level"] else None
+    adaptive = int(bool(choices["adaptive"])) if level and show["adaptive"] else None
+    timelapse = bool(choices["timelapse"]) if show["timelapse"] else None
+    lines = kiln_apply_options(lines, level, timelapse, adaptive)
+    notes = []
+    if renamed:
+        notes.append("tools renumbered " + ", ".join("T%d->T%d" % m for m in sorted(renamed.items())))
+    if level is not None:
+        notes.append("bed mesh " + ("off" if not level else "on" if adaptive is None
+                                    else "adaptive" if adaptive else "full bed"))
+    if timelapse is not None:
+        notes.append("timelapse " + ("on" if timelapse else "off"))
+    text = ""
+    if action != "skip":
+        tools = [row["tool"] for row in job["tools"]]
+        out, problems = kiln_map_lines(picks, tools, job["info"])
+        if problems:
+            return False, "the lanes don't fit the file: " + "; ".join(problems), answer
+        newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+        block = ["%s start (%s map from %s)%s" % (KILN_MARK, "AFC lane" if job["info"]["afc"] else "IFS slot",
+                                                   moonraker.url, newline)]
+        block += [line.rstrip("\n") + newline for line in out] + ["%s end%s" % (KILN_MARK, newline)]
+        at = 1 if lines and lines[0].startswith(";") else 0  # keep the first line first
+        lines[at:at] = block
+        word = job["lane_word"].lower()
+        text = ", ".join("T%d->%s %s" % (t, word, job["info"]["names"].get(lane, lane) if job["info"]["afc"] else lane)
+                         for t, lane in sorted(picks.items()))
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.writelines(lines)
+    log_event("info", "export", host=moonraker.url, printer="kiln", map=text, notes=notes)
+    head = text or ("map skipped" if action == "skip" else "no tool map")
+    return True, "; ".join([head] + notes), answer
+
+
 def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=8.0):
     """The export window; returns ("apply", {"map": {tool: lane}, "choices", "window_off"}),
     ("skip", {"choices", "window_off"}), ("cancel", reason) or ("auto", reason) when the window never
@@ -2272,8 +2633,11 @@ button:disabled{opacity:.5;cursor:default}
 <main id="rows"></main>
 <footer>
 <div class="opts">
-<label class="opt"><input type="checkbox" id="bed_level"> Bed leveling</label>
-<label class="opt"><input type="checkbox" id="timelapse"> Timelapse</label>
+<label class="opt" id="bed_level_opt"><input type="checkbox" id="bed_level"> Bed leveling</label>
+<label class="opt" id="adaptive_opt" hidden>Mesh area <select id="adaptive">
+<option value="0">Full bed</option>
+<option value="1">Adaptive</option></select></label>
+<label class="opt" id="timelapse_opt"><input type="checkbox" id="timelapse"> Timelapse</label>
 <label class="opt" id="auto_pa_opt">Auto PA <select id="auto_pa">
 <option value="missing">Only spools with no stored PA</option>
 <option value="always">Every used head</option>
@@ -2301,7 +2665,7 @@ function fit(want,have){want=(want||'').toUpperCase().trim();have=(have||'').toU
  const base=s=>s.split(/[-+ _]/)[0];if(!have)return 2;if(!want||want===have)return 0;
  return base(want)===base(have)?1:3;}
 function choices(){return {bed_level:$('bed_level').checked,timelapse:$('timelapse').checked,
- auto_pa:$('auto_pa').value};}
+ auto_pa:$('auto_pa').value,adaptive:$('adaptive').value==='1'};}
 function render(){
  if(!job)return;
  $('title').textContent=job.title;
@@ -2329,18 +2693,22 @@ function render(){
    if(count[sel[t]]>1)w.push('Shared '+word().toLowerCase()+': '+count[sel[t]]+' tools print from it');
    note.textContent=w.join(' · ');}
   row.append(tool,pick,note);rows.append(row);}
- ['bed_level','timelapse','auto_pa','off'].forEach(id=>$(id).disabled=busy);
+ ['bed_level','adaptive','timelapse','auto_pa','off'].forEach(id=>$(id).disabled=busy);
  $('apply').disabled=busy||!ok;$('skip').disabled=busy;$('refresh').disabled=busy;
  if(!busy){$('status').className=job.print_setup?'':'bad';
   $('status').textContent=!job.print_setup?
    'LaneTag for Klipper on this printer does not apply these choices yet: update it.':
    ok?'Check the '+word().toLowerCase()+'s, then Continue.':'Pick a '+word().toLowerCase()+' for every tool first.';}
- $('auto_pa_opt').hidden=job.auto_pa===false;
+ const sh=job.show||{};$('auto_pa_opt').hidden=job.auto_pa===false;
+ $('bed_level_opt').hidden=sh.bed_level===false;$('timelapse_opt').hidden=sh.timelapse===false;
+ $('adaptive_opt').hidden=!sh.adaptive||!$('bed_level').checked;
+ if(!busy&&job.timelapse_off&&$('timelapse').checked&&sh.timelapse!==false){$('status').className='bad';
+  $('status').textContent='Timelapse is off in the printer's timelapse settings: no video is made.';}
 }
 window.orca.onMessage(m=>{
  if(m.kind==='job'){job=m.job;sel={};for(const f of job.tools)sel[String(f.tool)]=f.lane;
   const c=job.choices||{};$('bed_level').checked=!!c.bed_level;$('timelapse').checked=!!c.timelapse;
-  $('auto_pa').value=c.auto_pa||'missing';busy=false;render();}
+  $('auto_pa').value=c.auto_pa||'missing';$('adaptive').value=c.adaptive?'1':'0';busy=false;render();}
  else if(m.kind==='error'){busy=false;render();$('status').textContent=m.text;$('status').className='bad';}
 });
 $('apply').onclick=()=>{const map={};for(const t in sel)if(sel[t])map[t]=sel[t];busy=true;render();
@@ -2348,6 +2716,7 @@ $('apply').onclick=()=>{const map={};for(const t in sel)if(sel[t])map[t]=sel[t];
  post({action:'apply',map:map,choices:choices(),window_off:$('off').checked});};
 $('skip').onclick=()=>{busy=true;render();post({action:'skip',choices:choices(),window_off:$('off').checked});};
 $('cancel').onclick=()=>post({action:'cancel'});
+$('bed_level').onchange=render;$('timelapse').onchange=render;
 $('refresh').onclick=()=>{busy=true;render();$('status').textContent='Reading the printer...';post({action:'refresh'});};
 post({action:'ready'});setInterval(()=>post({action:'heartbeat'}),1000);
 </script></body></html>
@@ -4990,13 +5359,13 @@ if orca is not None:
             super()._post(reply)
 
     def run_export(ctx, printer):
-        """The export step for printer ("u1" or "zmod": Creator 5 or AD5X): the export window, then
-        "; lanetag_*" lines."""
+        """The export step for printer ("u1"; "zmod": Creator 5 or AD5X on Zmod; "kiln": AD5X on Kiln OS):
+        the export window, then "; lanetag_*" lines (Kiln: its own map and print option lines)."""
         if ctx.step != orca.slicing.Step.psGCodePostProcess or not ctx.gcode_path:
             return orca.ExecutionResult.success()
         try:
             settings = load_settings()
-            matches = is_u1_printer if printer == "u1" else is_zmod_printer
+            matches = {"u1": is_u1_printer, "zmod": is_zmod_printer, "kiln": is_kiln_printer}[printer]
             if settings[EXPORT_KEY] == "off" or not matches(ctx.config_value("printer_model")):
                 return orca.ExecutionResult.success()
             host = (ctx.config_value("print_host") or "").strip()
@@ -5006,8 +5375,11 @@ if orca is not None:
                 moonraker = Moonraker.find(export_hosts(host))
             except RuntimeError as error:
                 return orca.ExecutionResult.success("LaneTag: printer not reached (%s), file unchanged" % error)
+            objects = []
             if printer == "u1":
                 printer = "u1" if map_target(moonraker) == "u1" else None
+            elif printer == "kiln":
+                printer, objects = kiln_target(moonraker)
             else:
                 printer = zmod_target(moonraker)
             if not printer:
@@ -5024,8 +5396,12 @@ if orca is not None:
                 review = lambda job, refresh: export_dialog(ui, job, refresh, cancelled)  # noqa: E731
             title = re.sub(r"(\.gcode)?(\.3mf)?$", "", os.path.basename(getattr(ctx, "output_name", "") or ctx.gcode_path),
                            flags=re.IGNORECASE)
-            ok, text, answer = export_print_options(ctx.gcode_path, moonraker, settings[EXPORT_CHOICES_KEY],
-                                                    review, title, printer)
+            if printer == "kiln":
+                ok, text, answer = kiln_export_options(ctx.gcode_path, moonraker, objects,
+                                                       settings[EXPORT_CHOICES_KEY], review, title)
+            else:
+                ok, text, answer = export_print_options(ctx.gcode_path, moonraker, settings[EXPORT_CHOICES_KEY],
+                                                        review, title, printer)
             if answer:
                 settings = load_settings()
                 settings[EXPORT_CHOICES_KEY] = answer["choices"]
@@ -5038,6 +5414,15 @@ if orca is not None:
         if not ok:
             return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "LaneTag: " + text)
         return orca.ExecutionResult.success("LaneTag: " + text)
+
+    class KilnExport(orca.slicing.SlicingPipelineCapabilityBase):
+        """Export step for Kiln OS (Flashforge AD5X): writes the map itself, as Kiln IFS Tool Map does."""
+
+        def get_name(self):
+            return "LaneTag Kiln export"
+
+        def execute(self, ctx):
+            return run_export(ctx, "kiln")
 
     class U1Export(orca.slicing.SlicingPipelineCapabilityBase):
         """Export step for the Snapmaker U1."""
@@ -5068,3 +5453,4 @@ if orca is not None:
             orca.register_capability(SpoolmanTab)
             orca.register_capability(U1Export)
             orca.register_capability(ZmodExport)
+            orca.register_capability(KilnExport)

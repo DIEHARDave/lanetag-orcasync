@@ -101,11 +101,11 @@ The **Left** column of the Sync table shows each spool's remaining weight from S
 
 ## Plate presets from lanes
 
-A plate that is already painted keeps its colors: untick Sync and Auto apply, so nothing changes the slots. **Find lanes** in the **LaneTag** tab picks a lane for each slot, material first, then the closest color, and changes nothing. Change a pick in the table if you want another lane. **Apply presets, keep colors** then gives each slot the preset of the spool in its lane, and that printer's pressure advance, and puts the plate's color back. A printer whose LaneTag for Klipper has `pa_override` on applies the Spoolman pressure advance itself at print time; then the slots get no pressure advance edit, because OrcaSlicer keeps only one unsaved filament edit and would ask to transfer or discard it at the next slot. Do it before slicing. At export, the printer's export window (Zmod Preprocess, Kiln IFS Tool Map, or the U1 window below) sends each tool to its lane.
+A plate that is already painted keeps its colors: untick Sync and Auto apply, so nothing changes the slots. **Find lanes** in the **LaneTag** tab picks a lane for each slot, material first, then the closest color, and changes nothing. Change a pick in the table if you want another lane. **Apply presets, keep colors** then gives each slot the preset of the spool in its lane, and that printer's pressure advance, and puts the plate's color back. A printer whose LaneTag for Klipper has `pa_override` on applies the Spoolman pressure advance itself at print time; then the slots get no pressure advance edit, because OrcaSlicer keeps only one unsaved filament edit and would ask to transfer or discard it at the next slot. Do it before slicing. At export, the printer's export window (Zmod Preprocess, Kiln IFS Tool Map, or the LaneTag export windows below) sends each tool to its lane.
 
-## Export window (Snapmaker U1; Creator 5 and AD5X with Zmod)
+## Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS)
 
-Turn it on once per print (process) preset you use on the printer: OrcaSlicer runs an export step only when the process preset's **Plugins** list has it. Add **LaneTag U1 export** for the Snapmaker U1 or **LaneTag Zmod export** for the Flashforge Creator 5 or AD5X with Zmod, the same way as Kiln IFS Tool Map, and save the preset (a system preset becomes a user preset).
+Turn it on once per print (process) preset you use on the printer: OrcaSlicer runs an export step only when the process preset's **Plugins** list has it. Add **LaneTag U1 export** for the Snapmaker U1, **LaneTag Zmod export** for the Flashforge Creator 5 or AD5X with Zmod, or **LaneTag Kiln export** for the AD5X with Kiln OS (see [Kiln OS](#kiln-os-ad5x) below), the same way as Kiln IFS Tool Map, and save the preset (a system preset becomes a user preset).
 
 Then, when you export or send G-code for that printer (printer model "U1", "Creator 5" or "AD5X"), a window opens:
 
@@ -144,6 +144,16 @@ Left: the Creator 5 window; the Snapmaker U1's looks the same. Right: the AD5X w
 Zmod checks a G-code file's `; MD5:` line when the print starts. It warns about a file without one, and deletes a file whose checksum fails. A file that already has one (Zmod Preprocess adds it) gets the checksum of the edited file, so the plugins can run in either order. A file without one gets one, so a plain G-code upload (not 3MF) prints without the warning; Zmod Preprocess is not needed for that. The step also writes the `; zmod_color_data` line in the header, as Zmod Preprocess does: Zmod's color scan stops there instead of reading the whole file, so its color window opens sooner.
 
 Without this plugin, both host types still print: LaneTag for Klipper's `pa_auto_calibrate: missing` alone skips Zmod's Auto PA for spools with a stored value.
+
+### Kiln OS (AD5X)
+
+**LaneTag Kiln export** is the same window for an AD5X running [Kiln OS](https://github.com/djvalic/kiln-os). It is built from the Kiln IFS Tool Map step ([kiln-orca](https://github.com/djvalic/kiln-orca), GPL-3.0, by djvalic). Use one of the two on a preset, not both. Kiln reads no `lanetag_*` lines, so this step writes Kiln's own G-code instead:
+
+- the tool map at the top of the file: `IFS_MAP_TOOL TOOL=<tool> SLOT=<slot>` per tool. With [KILN_AFC](https://github.com/DIEHARDave/KILN_AFC) installed the rows pick AFC lanes, and each tool gets `SET_MAP LANE=<lane> MAP=T<tool>` (`AFC_ADD_MAPPING` when AFC's multiple tool mapping is on). Two tools on one lane need multiple tool mapping; the step says so and changes nothing.
+- **Bed leveling** and **Mesh area** (full bed or adaptive) as `LEVEL=` and `ADAPTIVE=` on the `PRINT_START` line. The defaults come from Kiln's PRINT_START settings. A file with no `PRINT_START` line hides both.
+- **Timelapse**: `TIMELAPSE_TAKE_FRAME` after each layer change. The window warns when timelapse is off in Moonraker. It hides the option on a printer without the timelapse plugin.
+
+Without AFC, tools T4 and up are moved onto free tools T0–T3, as Kiln IFS Tool Map does. The step finds Kiln by its Klipper objects (`ifs_materials`, no Zmod `zmod_color`), so a Zmod AD5X preset is left alone. Exporting the file again replaces the block, also one Kiln IFS Tool Map wrote. **Skip** writes the print options only, without the map. Spoolman names the spools in each lane.
 
 ## Diagnostics
 

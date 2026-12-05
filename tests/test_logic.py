@@ -1046,7 +1046,8 @@ class ExportTest(unittest.TestCase):
         self.assertFalse(osp.on_gui_thread(Ctx()))
 
     def test_choices(self):
-        self.assertEqual(osp.export_choices(None), {"bed_level": True, "timelapse": False, "auto_pa": "missing"})
+        self.assertEqual(osp.export_choices(None), {"bed_level": True, "timelapse": False, "auto_pa": "missing",
+                                                    "adaptive": None})
         self.assertEqual(osp.export_choices({"bed_level": False, "auto_pa": "bad"})["auto_pa"], "missing")
 
     def test_automatic_picks_written_after_header(self):
@@ -1075,7 +1076,7 @@ class ExportTest(unittest.TestCase):
         self.assertEqual([r["lane"] for r in seen[0]["tools"]], [2, 1])
         self.assertIn("; lanetag_map = 0:3,1:0\n; lanetag_bed_level = 0\n; lanetag_timelapse = 0\n"
                       "; lanetag_auto_pa = off\n", self.read())
-        self.assertEqual(answer, {"choices": {"bed_level": False, "timelapse": False, "auto_pa": "off"},
+        self.assertEqual(answer, {"choices": {"bed_level": False, "timelapse": False, "auto_pa": "off", "adaptive": None},
                                   "window_off": True})
 
     def test_skip_and_cancel_leave_the_file(self):
