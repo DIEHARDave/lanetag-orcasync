@@ -1405,7 +1405,8 @@ def preset_snapshot(bundle):
         if not preset.is_system:
             others[preset.name].update(rank=rank, base=base, label=label)
         if preset.is_compatible and preset.is_visible:
-            candidates.append({"name": preset.name, "base": base, "label": label, "rank": rank})
+            candidates.append({"name": preset.name, "base": base, "label": label, "rank": rank,
+                               "type": _first(preset.config_value("filament_type"))})
         if preset.is_system:
             systems.append({
                 "name": preset.name, "base": base,
@@ -1547,6 +1548,19 @@ def parse_material_map(text):
         if key and preset:
             result[key] = preset
     return result
+
+
+def material_presets(snap):
+    """The presets the material map can name for the selected printer (compatible and shown):
+    [{"name", "type", "rank"}], one per name, your own first, then Generic ones, then the rest."""
+    seen, rows = set(), []
+    for cand in sorted(snap["candidates"], key=lambda c: (c["rank"], c["base"].casefold())):
+        if cand["base"].casefold() in seen:
+            continue
+        seen.add(cand["base"].casefold())
+        rows.append({"name": cand["base"], "type": cand.get("type") or "", "rank": cand["rank"]})
+    generic = lambda r: r["rank"] != RANK_USER and not r["name"].casefold().startswith("generic ")  # noqa: E731
+    return sorted(rows, key=lambda r: (r["rank"] != RANK_USER, generic(r), r["name"].casefold()))
 
 
 def format_material_map(mapping):
@@ -3079,6 +3093,7 @@ input[type=text] { font: inherit; color: inherit; background: transparent; borde
 .mat select { width: 150px; flex: none; }
 .mat input[type=text] { flex: 1; }
 .mat button { flex: none; }
+.mat input.bad { border-color: #d13c32; color: #d13c32; }
 button.minor { background: transparent; color: inherit; border-color: var(--line); }
 table { width: 100%; border-collapse: collapse; margin-top: 6px; }
 th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -3138,8 +3153,9 @@ Plugins list; its Config holds the step's own settings.</p>
 
 <h2>Material map</h2>
 <p class="note">For spools with no orca_preset field and no preset matching their name: pick Spoolman's material
-of the spool's filament and type the preset to use for it. <b>Add</b> starts another line, until every material
-has one.</p>
+of the spool's filament, then search for the preset to use for it. The list holds the presets of that material
+family the selected printer can use: yours first, then Generic ones. A name that is no such preset shows in red
+and does nothing for this printer. <b>Add</b> starts another line, until every material has one.</p>
 <div id="matRows"></div>
 <div class="row"><button id="saveMap">Save material map</button></div>
 <div class="status" id="mapStatus"></div>
@@ -3287,9 +3303,31 @@ function renderMat() {
     const last = i === matRows.length - 1;
     const button = last ? '<button data-add' + (!r.key || !free.length ? ' disabled' : '') + '>Add</button>'
                         : '<button class="minor" data-del="' + i + '" title="Remove this line">Remove</button>';
+    const list = matPresetsFor(r.key).map(p => '<option value="' + esc(p.name) + '">').join('');
+    const bad = matBad(r);
     return '<div class="row mat" data-i="' + i + '"><select>' + options + '</select><input type="text" spellcheck="false"' +
-      ' placeholder="preset, e.g. Generic PLA" value="' + esc(r.preset) + '">' + button + '</div>';
+      ' list="matList' + i + '" placeholder="search presets, e.g. Generic PLA" value="' + esc(r.preset) + '"' +
+      (bad ? ' class="bad" title="No preset with this name for the selected printer"' : '') + '><datalist id="matList' + i + '">' +
+      list + '</datalist>' + button + '</div>';
   }).join('');
+}
+// Presets the selected printer can use (material_presets reply); null until it arrives.
+let matPresets = null;
+const family = t => String(t || '').toUpperCase().split(/[-+ _]/)[0];
+function matPresetsFor(key) {
+  if (!matPresets) return [];
+  if (!key) return matPresets;
+  const f = family(key), same = matPresets.filter(p => family(p.type) === f);
+  return same.length ? same : matPresets;
+}
+function matBad(r) {
+  const name = r.preset.trim().toLowerCase();
+  return !!(matPresets && name && !matPresets.some(p => p.name.toLowerCase() === name));
+}
+function markMat(line) {
+  const r = matRows[Number(line.dataset.i)], input = line.querySelector('input'), bad = matBad(r);
+  input.classList.toggle('bad', bad);
+  input.title = bad ? 'No preset with this name for the selected printer' : '';
 }
 $('matRows').onchange = e => {
   const line = e.target.closest('.mat'), r = line && matRows[Number(line.dataset.i)];
@@ -3302,7 +3340,7 @@ $('matRows').onchange = e => {
 };
 $('matRows').oninput = e => {
   const line = e.target.closest('.mat');
-  if (line && e.target.tagName === 'INPUT') matRows[Number(line.dataset.i)].preset = e.target.value;
+  if (line && e.target.tagName === 'INPUT') { matRows[Number(line.dataset.i)].preset = e.target.value; markMat(line); }
 };
 $('matRows').onclick = e => {
   const b = e.target.closest('button');
@@ -3549,6 +3587,7 @@ orca.onMessage(m => {
   if (!m) return;
   if (m.printer !== undefined) {
     $('printer').textContent = m.printer;
+    if (paHost !== m.printer) orca.postMessage({command: 'material_presets'});  // presets follow the printer
     if (paHost !== null && paHost !== m.printer) { paLink = null; askPaLink(); }  // another printer selected
     paHost = m.printer;
   }
@@ -3570,6 +3609,7 @@ orca.onMessage(m => {
   if (m.spoolman_override !== undefined && document.activeElement !== $('spoolmanUrl')) $('spoolmanUrl').value = m.spoolman_override;
   if (m.spoolman_saved) { status('spoolmanStatus', m.error || m.message, !!m.error); return; }
   if (m.material_map !== undefined && !$('matRows').contains(document.activeElement)) loadMat(m.material_map);
+  if (m.material_presets) { matPresets = m.material_presets; if (!$('matRows').contains(document.activeElement)) renderMat(); return; }
   if (m.map_saved) { status('mapStatus', m.message); return; }
   if (m.log !== undefined) { $('logText').hidden = false; $('logText').value = m.log || '(empty)'; return; }
   if (m.settings_auto !== undefined) $('settingsAuto').value = m.settings_auto;
@@ -5429,6 +5469,8 @@ if orca is not None:
                 elif command == "status":
                     info = printer_info(bundle)
                     self._post({"printer": printer_line(info), "pa_key": printer_pa_key(load_settings(), info)})
+                elif command == "material_presets":
+                    self._post({"material_presets": material_presets(preset_snapshot(bundle))})
                 elif command in ("log_read", "log_clear"):
                     if command == "log_clear":
                         clear_log()

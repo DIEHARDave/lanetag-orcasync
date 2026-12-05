@@ -82,7 +82,7 @@ The preset for each spool is the first one that applies:
    If neither matches, the filament name alone is tried against your own presets and the ones this plugin created, so a preset named "Soleyin Ultra PLA" without its vendor still matches "Soleyin Ultra PLA Ocean Blue".
 
    Case doesn't matter. On a tie, your own preset wins over a preset this plugin created, which wins over a built-in one. Only presets compatible with the selected printer and shown in the filament list count.
-3. The **Material map** in the **LaneTag** tab: pick a material in the dropdown and type the preset for it; the preset starts as Generic \<material\>. **Add** starts another line, until every material in the list has one. The material is Spoolman's material of the spool's filament. Lines saved by older versions, including `vendor material = preset` lines (which win over a plain material), stay as they are.
+3. The **Material map** in the **LaneTag** tab: pick a material in the dropdown, then search for the preset in the box next to it; it starts as Generic \<material\>. The list holds the presets of that material family the selected printer can use (compatible and shown in its filament list): your own first, then Generic ones, then the rest. The preset has to exist for the printer: a name that isn't one shows in red, and spools of that material then get no preset from the map on this printer. **Add** starts another line, until every material in the list has one. The material is Spoolman's material of the spool's filament. Lines saved by older versions, including `vendor material = preset` lines (which win over a plain material), stay as they are.
 
 So name your presets after the product line, as Spoolman's vendor and filament names spell it:
 

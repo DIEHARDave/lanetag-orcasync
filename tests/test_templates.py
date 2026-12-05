@@ -58,5 +58,17 @@ class ReplacedTemplatesTest(unittest.TestCase):
         self.assertEqual(deleted, ["LT-Sunlu PETG"])  # LT-Kept PLA: a preset inherits from it
         self.assertTrue(os.path.exists(os.path.join(self.bundle, "LT-Kept PLA.json")))
 
+
+class MaterialPresetsTest(unittest.TestCase):
+    def test_yours_first_then_generic_one_per_name(self):
+        snap = {"candidates": [
+            {"name": "SUNLU PLA+ @System", "base": "SUNLU PLA+", "rank": osp.RANK_SYSTEM, "type": "PLA"},
+            {"name": "Generic PLA @System", "base": "Generic PLA", "rank": osp.RANK_SYSTEM, "type": "PLA"},
+            {"name": "_local/spoolman/LT-Jayo PLA", "base": "Jayo PLA", "rank": osp.RANK_BUNDLE, "type": "PLA"},
+            {"name": "Sunlu HS PLA+ 2.0 @AD5X", "base": "Sunlu HS PLA+ 2.0", "rank": osp.RANK_USER, "type": "PLA"},
+            {"name": "Sunlu HS PLA+ 2.0 @C5", "base": "Sunlu HS PLA+ 2.0", "rank": osp.RANK_USER, "type": "PLA"}]}
+        self.assertEqual([r["name"] for r in osp.material_presets(snap)],
+                         ["Sunlu HS PLA+ 2.0", "Generic PLA", "Jayo PLA", "SUNLU PLA+"])
+
 if __name__ == "__main__":
     unittest.main()
