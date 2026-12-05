@@ -99,6 +99,29 @@ The selections are ordinary slot choices in the project, as if you had picked th
 
 The **Left** column of the Sync table shows each spool's remaining weight from Spoolman, and the percentage left when Spoolman knows the spool's full weight. Below the **Warn below … % left** value (10 % by default) it shows in red. **Edit** sets the grams left on that spool in Spoolman; type the weight and press Enter. Only the spool changes, never its filament.
 
+## Plate presets from lanes
+
+A plate that is already painted keeps its colors: untick Sync and Auto apply, so nothing changes the slots. **Find lanes** in the **LaneTag** tab picks a lane for each slot, material first, then the closest color, and changes nothing. Change a pick in the table if you want another lane. **Apply presets, keep colors** then gives each slot the preset of the spool in its lane, and that printer's pressure advance, and puts the plate's color back. Do it before slicing. At export, the printer's export window (Zmod Preprocess, Kiln IFS Tool Map, or the U1 window below) sends each tool to its lane.
+
+## Snapmaker U1 export window
+
+When you export or send G-code for a Snapmaker U1 (printer model "U1"), a window opens:
+
+- one row per tool the file uses, with the toolhead picked for it, material first, then the closest color; change any of them;
+- **Bed leveling** and **Timelapse** on or off;
+- **Auto PA**: only spools with no stored pressure advance (default), every used head, or off.
+
+**Continue** writes the choices near the top of the file:
+
+```
+; lanetag_map = 0:2,1:0
+; lanetag_bed_level = 1
+; lanetag_timelapse = 0
+; lanetag_auto_pa = missing
+```
+
+[LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) on the U1 applies them when the print starts. The window says so when the printer's copy is too old to do that. **Skip** exports the file unchanged; **Cancel** stops the export. The window remembers your last choices. With **Don't show this window again** it writes the automatic heads and your last choices without asking. **Export window** on the **LaneTag** tab turns the window back on, or the whole step off. Other printers are left alone and the plugin makes no network call for them.
+
 ## Diagnostics
 
 Sync, Auto apply and errors are written to `events.jsonl` in `orca_plugins/plugin_data/lanetag-orcasync/`, next to the plugin's settings. The **Diagnostics** section of the **LaneTag** tab sets the log level (Off, Normal, or Detailed, which also logs every Auto apply check), shows the last 200 lines and clears the log. The log keeps about 1 MB: at 512 KB the file moves to `events.1.jsonl`. Attach it when you report a problem.

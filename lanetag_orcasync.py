@@ -1743,37 +1743,6 @@ def map_plate(moonraker, snap):
     return {"map_rows": plan_map(plate_slots(snap), lanes), "map_lanes": lanes, "map_target": map_target(moonraker)}
 
 
-def u1_map_script(picks, heads=4):
-    """SET_PRINT_EXTRUDER_MAP lines for picks [{"slot", "lane"}]: slot n is tool T(n-1), lane m is head m-1."""
-    lines = []
-    for pick in picks:
-        try:
-            tool, head = int(pick.get("slot")) - 1, int(pick.get("lane")) - 1
-        except (TypeError, ValueError):
-            continue
-        if 0 <= tool < 32 and 0 <= head < heads:
-            lines.append("SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=%d MAP_EXTRUDER=%d" % (tool, head))
-    return lines
-
-
-def send_map(moonraker, picks):
-    """Send the tool map to a Snapmaker U1 for its next print. The U1 refuses a map while it prints and
-    forgets it when a print ends; a print started from its screen or app with a map of its own replaces it."""
-    if map_target(moonraker) != "u1":
-        raise ValueError("This printer takes its tool map at export (Zmod Preprocess or Kiln IFS Tool Map), "
-                         "not from here")
-    state = ((moonraker.query("print_stats").get("print_stats") or {}).get("state") or "")
-    if state in ("printing", "paused"):
-        raise ValueError("The U1 is %s: it takes a tool map only between prints" % state)
-    lines = u1_map_script(picks)
-    if not lines:
-        raise ValueError("No slot has a lane")
-    moonraker.gcode("\n".join(lines))
-    log_event("info", "send_map", host=moonraker.url, lines=lines)
-    return ", ".join("T%d->head %d" % (int(p["slot"]) - 1, int(p["lane"])) for p in picks
-                     if p.get("slot") and p.get("lane"))
-
-
 def apply_map_presets(moonraker, snap, picks):
     """Give each picked slot the preset of the spool in its lane (and that printer's pressure advance),
     and put the plate's color back. picks: [{"slot", "lane"}]. Returns the map rows with "status"."""
@@ -1818,6 +1787,372 @@ def apply_map_presets(moonraker, snap, picks):
         if row["color"] and set_slot_color(slot, row["color"]):
             row["status"] += ", plate color kept"
     return rows
+
+
+# Export window (Snapmaker U1). At export, OrcaSlicer's G-code goes through this plugin: a window shows
+# each tool the file uses with the lane picked for it (material first, then color), plus bed leveling,
+# timelapse and auto pressure advance. Continue writes the choices near the top of the file:
+#   ; lanetag_map = 0:2,1:0          slicer tool : toolhead, both from 0
+#   ; lanetag_bed_level = 1
+#   ; lanetag_timelapse = 0
+#   ; lanetag_auto_pa = missing      missing | always | off
+# LaneTag for Klipper on the U1 applies them when SDCARD_PRINT_FILE starts that file. Zmod and Kiln
+# printers have their own export window (Zmod Preprocess, Kiln IFS Tool Map); this one leaves them alone.
+
+EXPORT_KEY = "export_window"  # settings: show | auto (no window, last choices) | off
+EXPORT_MODES = ("show", "auto", "off")
+EXPORT_CHOICES_KEY = "export_choices"
+AUTO_PA_CHOICES = ("missing", "always", "off")
+EXPORT_DEFAULTS = {"bed_level": True, "timelapse": False, "auto_pa": "missing"}
+PRINT_OPTION_RE = re.compile(r"^;\s*lanetag_[a-z_]+\s*=")
+GCODE_HEAD_LINES = 3000  # header, thumbnails
+GCODE_TAIL_LINES = 4000  # filament use and the config block
+
+
+def export_choices(value):
+    """Bed leveling, timelapse and auto PA choices from settings or the window, defaults filled in."""
+    value = value if isinstance(value, dict) else {}
+    auto_pa = value.get("auto_pa")
+    return {"bed_level": bool(value.get("bed_level", EXPORT_DEFAULTS["bed_level"])),
+            "timelapse": bool(value.get("timelapse", EXPORT_DEFAULTS["timelapse"])),
+            "auto_pa": auto_pa if auto_pa in AUTO_PA_CHOICES else EXPORT_DEFAULTS["auto_pa"]}
+
+
+def is_u1_printer(model):
+    """The printer preset's printer_model names a Snapmaker U1 (no network call for other printers)."""
+    return bool(re.search(r"\bU1\b", str(model or ""), re.IGNORECASE))
+
+
+def gcode_values(lines, key):
+    """Values of an OrcaSlicer comment '; key = a;b;c' (the last one wins)."""
+    pattern = re.compile(r"^;\s*" + re.escape(key) + r"\s*=\s*(.*?)\s*$")
+    found = None
+    for line in lines:
+        if line.startswith(";"):
+            match = pattern.match(line)
+            if match:
+                found = match.group(1)
+    if found is None:
+        return []
+    sep = ";" if ";" in found or "," not in found else ","
+    return [value.strip().strip('"') for value in found.split(sep)]
+
+
+def gcode_tools(lines):
+    """The tools the file uses: [{"slot" (tool + 1), "tool", "type", "color", "grams"}]."""
+    tail = lines[-GCODE_TAIL_LINES:]
+    grams = gcode_values(tail, "filament used [g]")
+    amounts = grams or gcode_values(tail, "filament used [mm]")
+    types, colors = gcode_values(tail, "filament_type"), gcode_values(tail, "filament_colour")
+    tools = []
+    for tool, amount in enumerate(amounts):
+        try:
+            amount = float(amount)
+        except ValueError:
+            continue
+        if amount > 0:
+            tools.append({"slot": tool + 1, "tool": tool, "type": types[tool] if tool < len(types) else "",
+                          "color": normalize_color(colors[tool]) if tool < len(colors) else "",
+                          "grams": amount if grams else None})
+    return tools
+
+
+def gcode_thumbnail(lines):
+    """The largest PNG thumbnail in the file's head, as a data URL ("" when there is none)."""
+    best, area, buf, size = "", 0, None, 0
+    for line in lines[:GCODE_HEAD_LINES]:
+        begin = re.match(r"^;\s*thumbnail begin (\d+)x(\d+)", line)
+        if begin:
+            width, height = int(begin.group(1)), int(begin.group(2))
+            buf, size = ([] if 0 < width <= 1024 and 0 < height <= 1024 else None), 0
+        elif buf is not None:
+            if re.match(r"^;\s*thumbnail end", line):
+                data = "".join(buf)
+                if width * height > area and data.startswith("iVBORw0KGgo"):
+                    best, area = "data:image/png;base64," + data, width * height
+                buf = None
+            else:
+                size += len(line)
+                buf = buf + [line[1:].strip()] if size < 600000 else None
+    return best
+
+
+def export_lanes(moonraker):
+    """The printer's lanes with the material and color of their Spoolman spool (no preset matching):
+    [{"lane", "spool", "spool_name", "material", "color", "loaded"}]."""
+    lanes = []
+    for number, spool_id, material, color in lanes_from_lane_data(moonraker.lane_data()):
+        lane = {"lane": number, "spool": spool_id, "spool_name": "", "material": material, "color": color,
+                "loaded": bool(spool_id or material)}
+        if spool_id is not None:
+            try:
+                spool = moonraker.spoolman("/v1/spool/%d" % spool_id, missing_ok=True) or {}
+            except RuntimeError:
+                spool = {}
+            fil = spool.get("filament") or {}
+            vendor = (fil.get("vendor") or {}).get("name") or ""
+            lane.update(spool_name=" ".join(p for p in (vendor, fil.get("name") or "") if p),
+                        material=fil.get("material") or material,
+                        color=normalize_color(fil.get("color_hex")) or color)
+        lanes.append(lane)
+    return lanes
+
+
+def printer_print_setup(moonraker):
+    """True when LaneTag for Klipper on the printer applies the "; lanetag_*" lines."""
+    try:
+        status = moonraker.query("ff_nfc").get("ff_nfc") or {}
+    except RuntimeError:
+        return False
+    return bool((status.get("pressure_advance") or {}).get("print_setup"))
+
+
+def export_job(moonraker, lines, title, choices):
+    """What the export window shows: the file's tools with a lane picked for each, the lanes,
+    the choices and whether the printer applies them."""
+    lanes = export_lanes(moonraker)
+    return {"title": title, "printer": moonraker.url, "thumbnail": gcode_thumbnail(lines),
+            "tools": plan_map(gcode_tools(lines), lanes), "lanes": lanes, "choices": export_choices(choices),
+            "print_setup": printer_print_setup(moonraker)}
+
+
+def print_option_lines(picks, choices):
+    """The "; lanetag_*" lines. picks: {tool: lane} (lane from 1; lane n is toolhead n - 1)."""
+    pairs = ",".join("%d:%d" % (tool, lane - 1) for tool, lane in sorted(picks.items()) if lane)
+    lines = ["; lanetag_map = %s" % pairs] if pairs else []
+    return lines + ["; lanetag_bed_level = %d" % bool(choices["bed_level"]),
+                    "; lanetag_timelapse = %d" % bool(choices["timelapse"]),
+                    "; lanetag_auto_pa = %s" % choices["auto_pa"]]
+
+
+def write_print_options(lines, option_lines):
+    """lines with earlier "; lanetag_*" lines dropped and option_lines put after "; HEADER_BLOCK_END"
+    (at the top when there is none). Keeps the file's line ending."""
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    head = [line for line in lines[:GCODE_HEAD_LINES] if not PRINT_OPTION_RE.match(line)]
+    at = next((n + 1 for n, line in enumerate(head) if line.startswith("; HEADER_BLOCK_END")), 0)
+    return head[:at] + [line + newline for line in option_lines] + head[at:] + lines[GCODE_HEAD_LINES:]
+
+
+def clean_picks(value, tools):
+    """{tool: lane} from the window's {"<tool>": "<lane>"}; only the file's tools, lanes 1-32."""
+    picks = {}
+    for tool, lane in (value or {}).items() if isinstance(value, dict) else ():
+        try:
+            tool, lane = int(tool), int(lane)
+        except (TypeError, ValueError):
+            continue
+        if tool in tools and 1 <= lane <= 32:
+            picks[tool] = lane
+    return picks
+
+
+def export_print_options(path, moonraker, choices, review=None, title=""):
+    """Write the U1 print options into the G-code at path. review(job, refresh) -> export_dialog's
+    answer; None writes the automatic picks and the given choices. Returns (ok, message, answer):
+    answer {"choices", "window_off"} to save, or None."""
+    with open(path, "r", encoding="utf-8", errors="replace", newline="") as handle:
+        lines = handle.readlines()
+    job = export_job(moonraker, lines, title or os.path.basename(path), choices)
+    if not job["tools"]:
+        return True, "no tools used: file unchanged", None
+    picks = {row["tool"]: row["lane"] for row in job["tools"] if row["lane"]}
+    answer = None
+    if review is not None:
+        action, data = review(job, lambda: export_job(moonraker, lines, job["title"], choices))
+        if action == "cancel":
+            return False, data, None
+        data = data if isinstance(data, dict) else {}
+        answer = {"choices": export_choices(data.get("choices") or choices),
+                  "window_off": bool(data.get("window_off"))}
+        if action == "skip":
+            return True, "export window skipped: file unchanged", answer
+        picks = clean_picks(data.get("map"), {row["tool"] for row in job["tools"]})
+        choices = answer["choices"]
+    choices = export_choices(choices)
+    option_lines = print_option_lines(picks, choices)
+    with open(path, "w", encoding="utf-8", newline="") as handle:
+        handle.writelines(write_print_options(lines, option_lines))
+    log_event("info", "export", host=moonraker.url, lines=option_lines)
+    text = ", ".join("T%d->head %d" % (tool, lane) for tool, lane in sorted(picks.items()))
+    note = "" if job["print_setup"] else " (LaneTag for Klipper on the printer does not apply them yet: update it)"
+    return True, "%s; bed leveling %s, timelapse %s, auto PA %s%s" % (
+        text or "no tool map", "on" if choices["bed_level"] else "off",
+        "on" if choices["timelapse"] else "off", choices["auto_pa"], note), answer
+
+
+def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0):
+    """The export window; returns ("apply", {"map": {tool: lane}, "choices", "window_off"}),
+    ("skip", {"choices", "window_off"}) or ("cancel", reason). Runs on the slicing thread: the window's
+    callbacks only queue messages (the kiln-orca review window pattern)."""
+    messages = queue.Queue()
+    closed = threading.Event()
+    beat = [time.monotonic()]
+
+    def on_message(message):
+        if isinstance(message, dict) and message.get("action") in ("ready", "heartbeat"):
+            beat[0] = time.monotonic()
+            if message["action"] == "heartbeat":
+                return
+        messages.put(message)
+    window = ui.create_window(html=EXPORT_HTML, title="LaneTag: Snapmaker U1 print", width=620,
+                              height=min(900, 420 + 64 * len(job["tools"])), style=ui.WINDOW_MODAL,
+                              on_message=on_message, on_close=closed.set)
+    try:
+        while True:
+            if closed.is_set() or not window.is_open():
+                return "cancel", "export window closed"
+            if cancelled():
+                return "cancel", "export cancelled"
+            if time.monotonic() - beat[0] > stall:
+                return "cancel", "the export window stopped responding"
+            try:
+                message = messages.get(timeout=0.15)
+            except queue.Empty:
+                continue
+            action = message.get("action") if isinstance(message, dict) else None
+            if action == "ready":
+                window.post({"kind": "job", "job": job})
+            elif action == "refresh":
+                try:
+                    job = refresh()
+                    window.post({"kind": "job", "job": job})
+                except Exception as error:
+                    window.post({"kind": "error", "text": "Printer not read: %s" % error})
+            elif action == "cancel":
+                return "cancel", "cancelled in the export window"
+            elif action in ("apply", "skip"):
+                if action == "apply" and not isinstance(message.get("map"), dict):
+                    continue
+                return action, {"map": message.get("map") if action == "apply" else None,
+                                "choices": message.get("choices"), "window_off": bool(message.get("window_off"))}
+    finally:
+        window.close()
+        end = time.monotonic() + 2  # the window goes away later on the GUI thread; don't wait long
+        while window.is_open() and time.monotonic() < end:
+            time.sleep(0.05)
+
+
+EXPORT_HTML = r"""<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f6f7f8;--card:#fff;--fg:#1d2125;--dim:#5f6b76;--line:#d9dee3;--accent:#e0407b;--warn:#b26a00;
+--bad:#c62828;--btn:#e9edf0}
+@media (prefers-color-scheme:dark){:root{--bg:#232629;--card:#2d3135;--fg:#e8eaed;--dim:#9aa4ad;--line:#41474d;
+--accent:#e0407b;--warn:#ffb74d;--bad:#ef5350;--btn:#393e43}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,"Segoe UI",sans-serif;display:flex;
+flex-direction:column;height:100vh}
+header{display:flex;gap:14px;align-items:center;padding:16px 18px 8px}
+header img{width:80px;height:80px;object-fit:contain;border-radius:8px;background:var(--card);
+border:1px solid var(--line)}
+h1{font-size:17px;margin:0 0 4px;word-break:break-word}
+.facts{color:var(--dim);font-size:13px}
+main{flex:1;overflow:auto;padding:4px 18px}
+.row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:10px;align-items:center;
+background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:8px 0}
+.tool,.pick{display:flex;gap:10px;align-items:center;min-width:0}
+.sw{width:22px;height:22px;border-radius:50%;flex:none;border:1px solid var(--line);
+background:repeating-linear-gradient(45deg,var(--line) 0 3px,transparent 3px 6px)}
+.t{font-weight:600}.sub{color:var(--dim);font-size:12px}
+select{flex:1;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--bg);
+color:var(--fg);font:inherit}
+.note{grid-column:1/-1;font-size:12px;color:var(--warn)}.note.bad{color:var(--bad)}.note:empty{display:none}
+footer{padding:10px 18px 16px;border-top:1px solid var(--line)}
+.opts{display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.opt{display:flex;gap:6px;align-items:center;cursor:pointer}.opt select{flex:none;padding:3px 6px}
+#status{min-height:18px;font-size:13px;color:var(--dim);margin-bottom:10px;white-space:pre-line}
+#status.bad{color:var(--bad)}
+.off{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--dim);margin-bottom:10px;cursor:pointer}
+.buttons{display:flex;gap:8px;flex-wrap:wrap}
+button{padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:var(--btn);color:var(--fg);
+font:inherit;cursor:pointer}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;margin-left:auto}
+button:disabled{opacity:.5;cursor:default}
+</style></head><body>
+<header><img id="thumb" alt="" hidden><div><h1 id="title"></h1><div class="facts" id="facts"></div></div></header>
+<main id="rows"></main>
+<footer>
+<div class="opts">
+<label class="opt"><input type="checkbox" id="bed_level"> Bed leveling</label>
+<label class="opt"><input type="checkbox" id="timelapse"> Timelapse</label>
+<label class="opt">Auto PA <select id="auto_pa">
+<option value="missing">Only spools with no stored PA</option>
+<option value="always">Every used head</option>
+<option value="off">Off</option></select></label>
+</div>
+<div id="status">Reading the printer...</div>
+<label class="off"><input type="checkbox" id="off"> Don't show this window again (use the automatic lanes and
+these choices; turn it back on on the LaneTag tab)</label>
+<div class="buttons"><button id="cancel">Cancel</button><button id="refresh">Refresh</button>
+<button id="skip" title="Export without a tool map or print options">Skip</button>
+<button id="apply" class="primary" disabled>Continue</button></div>
+</footer>
+<script>
+let job=null,sel={},busy=true;
+const $=id=>document.getElementById(id);
+function post(m){window.orca.postMessage(m);}
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;
+ if(text!==undefined)e.textContent=text;return e;}
+function sw(c){const e=el('span','sw');if(c)e.style.background=c;return e;}
+function lane(n){return job.lanes.find(l=>l.lane===n);}
+function laneText(l){return 'Head '+l.lane+' · '+(l.loaded?(l.material||'type not set')+
+ (l.spool_name?' · '+l.spool_name:''):'empty');}
+function fit(want,have){want=(want||'').toUpperCase().trim();have=(have||'').toUpperCase().trim();
+ const base=s=>s.split(/[-+ _]/)[0];if(!have)return 2;if(!want||want===have)return 0;
+ return base(want)===base(have)?1:3;}
+function choices(){return {bed_level:$('bed_level').checked,timelapse:$('timelapse').checked,
+ auto_pa:$('auto_pa').value};}
+function render(){
+ if(!job)return;
+ $('title').textContent=job.title;
+ $('facts').textContent=job.tools.length+' tool'+(job.tools.length>1?'s':'')+' → Snapmaker U1 '+job.printer;
+ if(job.thumbnail){$('thumb').src=job.thumbnail;$('thumb').hidden=false;}
+ const rows=$('rows');rows.replaceChildren();
+ const count={};for(const t in sel)if(sel[t])count[sel[t]]=(count[sel[t]]||0)+1;
+ let ok=true;
+ for(const f of job.tools){
+  const t=String(f.tool),row=el('div','row'),tool=el('div','tool'),info=el('div');
+  info.append(el('div','t','T'+f.tool),el('div','sub',(f.type||'?')+(f.color?' '+f.color:'')+
+   (f.grams!=null?' · '+f.grams.toFixed(1)+' g':'')));
+  tool.append(sw(f.color),info);
+  const pick=el('div','pick'),s=el('select');
+  const none=el('option',null,'Choose...');none.value='';s.append(none);
+  for(const l of job.lanes){const o=el('option',null,laneText(l));o.value=String(l.lane);o.disabled=!l.loaded;s.append(o);}
+  s.value=sel[t]?String(sel[t]):'';s.disabled=busy;
+  s.onchange=()=>{sel[t]=s.value?Number(s.value):null;render();};
+  const cur=sel[t]?lane(sel[t]):null;pick.append(sw(cur&&cur.color),s);
+  const note=el('div','note'),w=[];
+  if(!cur){note.textContent='Pick a head with filament';note.className='note bad';ok=false;}
+  else{const k=fit(f.type,cur.material);
+   if(k===3)w.push('Material differs: '+(f.type||'?')+' → '+cur.material);
+   else if(k===1)w.push('Same family: '+cur.material);else if(k===2)w.push('Head material not set');
+   if(count[sel[t]]>1)w.push('Shared head: '+count[sel[t]]+' tools print from it');
+   note.textContent=w.join(' · ');}
+  row.append(tool,pick,note);rows.append(row);}
+ ['bed_level','timelapse','auto_pa','off'].forEach(id=>$(id).disabled=busy);
+ $('apply').disabled=busy||!ok;$('skip').disabled=busy;$('refresh').disabled=busy;
+ if(!busy){$('status').className=job.print_setup?'':'bad';
+  $('status').textContent=!job.print_setup?
+   'LaneTag for Klipper on this printer does not apply these choices yet: update it.':
+   ok?'Check the heads, then Continue.':'Pick a head for every tool first.';}
+}
+window.orca.onMessage(m=>{
+ if(m.kind==='job'){job=m.job;sel={};for(const f of job.tools)sel[String(f.tool)]=f.lane;
+  const c=job.choices||{};$('bed_level').checked=!!c.bed_level;$('timelapse').checked=!!c.timelapse;
+  $('auto_pa').value=c.auto_pa||'missing';busy=false;render();}
+ else if(m.kind==='error'){busy=false;render();$('status').textContent=m.text;$('status').className='bad';}
+});
+$('apply').onclick=()=>{const map={};for(const t in sel)if(sel[t])map[t]=sel[t];busy=true;render();
+ $('status').textContent='Writing the file...';
+ post({action:'apply',map:map,choices:choices(),window_off:$('off').checked});};
+$('skip').onclick=()=>{busy=true;render();post({action:'skip',choices:choices(),window_off:$('off').checked});};
+$('cancel').onclick=()=>post({action:'cancel'});
+$('refresh').onclick=()=>{busy=true;render();$('status').textContent='Reading the printer...';post({action:'refresh'});};
+post({action:'ready'});setInterval(()=>post({action:'heartbeat'}),1000);
+</script></body></html>
+"""
 
 
 ID_FIELD = "orca_filament_id"
@@ -2071,18 +2406,22 @@ in the printer preset. Run OrcaSlicer's own Sync first when the number of lanes 
 <table id="syncTable" hidden><thead><tr><th>Slot</th><th>Spool</th><th>Left</th><th>Preset</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="syncStatus"></div>
 
-<h2>Map plate to lanes</h2>
+<h2>Plate presets from lanes</h2>
 <p class="note">Plate ready, but its colors don't match the lanes? Untick both boxes above, so nothing changes the
-slots. At export, Zmod Preprocess or Kiln IFS Tool Map sends each tool to the lane that holds its filament.
-Map plate to lanes shows those picks here and changes nothing. Apply presets, keep colors then gives each slot
-the preset of the spool in its lane, keeping the plate's color, so the print uses that spool's settings.</p>
-<div class="row"><button id="mapPlate">Map plate to lanes</button>
-  <button id="mapApply" disabled>Apply presets, keep colors</button>
-  <button id="mapSend" hidden disabled>Send map to printer</button></div>
-<p class="note" id="mapSendNote" hidden>Snapmaker U1: Send map to printer sets which head each tool uses, for the
-next print started from OrcaSlicer. Send it while the printer is idle; it is forgotten when that print ends.</p>
+slots. At export, the export window (Zmod Preprocess, Kiln IFS Tool Map, or LaneTag's own on a Snapmaker U1)
+sends each tool to the lane that holds its filament. Find lanes shows those picks here and changes nothing.
+Apply presets, keep colors then gives each slot the preset of the spool in its lane, keeping the plate's color,
+so the print uses that spool's settings. Do it before slicing.</p>
+<div class="row"><button id="mapPlate">Find lanes</button>
+  <button id="mapApply" disabled>Apply presets, keep colors</button></div>
 <table id="mapTable" hidden><thead><tr><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
 <div class="status" id="plateMapStatus"></div>
+<p class="note">Snapmaker U1 export window: at export, pick the head for each tool, bed leveling, timelapse and
+auto PA. LaneTag for Klipper on the printer applies them when the print starts.</p>
+<div class="row"><label>Export window <select id="exportWindow">
+  <option value="show">Show it at every U1 export</option>
+  <option value="auto">Don't show it: automatic heads, last choices</option>
+  <option value="off">Off: export the file unchanged</option></select></label></div>
 
 <h2>Material map</h2>
 <p class="note">For spools with no orca_preset field and no preset matching their name: one line per material,
@@ -2175,14 +2514,13 @@ when you report a problem.</p>
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Each command reports in its own section.
-const SECTION = {sync: 'syncStatus', map_plate: 'plateMapStatus', map_apply: 'plateMapStatus', map_send: 'plateMapStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
+const SECTION = {sync: 'syncStatus', map_plate: 'plateMapStatus', map_apply: 'plateMapStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
                  settings_scan: 'settingsStatus', settings_apply: 'settingsStatus', pa_read: 'paStatus', pa_write: 'paStatus'};
 let missing = [], ids = [], settingsRows = [], settingsDir = '', paRows = [], busy = false, last = 'sync';
 function setBusy(value) {
   busy = value;
   ['sync', 'mapPlate', 'scan', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
   $('mapApply').disabled = value || !mapRows.some(r => r.lane != null);
-  $('mapSend').disabled = value || !mapRows.some(r => r.lane != null);
   $('paWrite').disabled = value || !paRows.some(r => r.filament_id != null);
   $('applySettings').disabled = value || !settingsRows.some(settingsChanges);
   $('create').disabled = value || !missing.length;
@@ -2198,7 +2536,7 @@ $('sync').onclick = () => send('sync');
 $('mapPlate').onclick = () => send('map_plate');
 const mapPicks = () => mapRows.filter(r => r.lane != null).map(r => ({slot: r.slot, lane: r.lane}));
 $('mapApply').onclick = () => send('map_apply', {picks: mapPicks()});
-$('mapSend').onclick = () => send('map_send', {picks: mapPicks()});
+$('exportWindow').onchange = () => orca.postMessage({command: 'save_export_window', value: $('exportWindow').value});
 $('auto').onchange = () => orca.postMessage({command: 'save_auto', auto: $('auto').checked});
 $('autoApply').onchange = () => orca.postMessage({command: 'save_auto_apply', value: $('autoApply').checked});
 $('lowStock').onchange = () => orca.postMessage({command: 'save_low_stock', value: $('lowStock').value});
@@ -2329,7 +2667,7 @@ function renderMap(rows, lanes, results) {
     return '<tr><td>' + r.slot + '</td><td>' + chip(r.color) + esc(r.type || '?') + '<div class="dim">' + esc(r.preset) +
       '</div></td><td><select data-slot="' + r.slot + '">' + options + '</select></td><td>' + spool + '</td><td>' + note + '</td></tr>';
   }).join('') || '<tr><td colspan="5" class="dim">No filament slots</td></tr>';
-  $('mapApply').disabled = $('mapSend').disabled = busy || !mapRows.some(r => r.lane != null);
+  $('mapApply').disabled = busy || !mapRows.some(r => r.lane != null);
 }
 $('mapTable').onchange = e => {
   const sel = e.target.closest('select');
@@ -2412,6 +2750,7 @@ orca.onMessage(m => {
     return;
   }
   if (m.auto !== undefined) $('auto').checked = m.auto;
+  if (m.export_window !== undefined) $('exportWindow').value = m.export_window;
   if (m.auto_apply !== undefined) $('autoApply').checked = m.auto_apply;
   if (m.low_stock !== undefined) $('lowStock').value = m.low_stock;
   if (m.log_level !== undefined) $('logLevel').value = m.log_level;
@@ -2433,7 +2772,6 @@ orca.onMessage(m => {
   if (!m.done && !m.error) return;
   if (m.sync) renderSync(m.sync);
   if (m.map_rows) {
-    $('mapSend').hidden = $('mapSendNote').hidden = m.map_target !== 'u1';
     renderMap(m.map_rows, m.map_lanes);
   }
   if (m.map_applied) renderMap(null, null, m.map_applied);
@@ -3849,7 +4187,9 @@ def load_settings():
             MATERIAL_MAP_KEY: {str(k): str(v) for k, v in mapping.items() if str(k).strip() and str(v).strip()}
             if isinstance(mapping, dict) else {},
             LOG_LEVEL_KEY: level,
-            SPOOLMAN_OVERRIDE_KEY: _spoolman_override}
+            SPOOLMAN_OVERRIDE_KEY: _spoolman_override,
+            EXPORT_KEY: data.get(EXPORT_KEY) if data.get(EXPORT_KEY) in EXPORT_MODES else "show",
+            EXPORT_CHOICES_KEY: export_choices(data.get(EXPORT_CHOICES_KEY))}
 
 
 def printer_pa_key(settings, info):
@@ -3954,9 +4294,6 @@ def run_command(worker, command, message, snap):
             reply["message"] = "%d slot(s) matched to lanes%s. Nothing changed yet." % (
                 len(reply["map_rows"]), "; %d need a look" % warn if warn else "")
             return reply
-        if command == "map_send":
-            text = send_map(moonraker, message.get("picks") or [])
-            return {"message": "Sent to the U1 for its next print: %s." % text}
         if command == "map_apply":
             worker.syncing = True
             try:
@@ -4205,7 +4542,7 @@ def spoolman_test(base):
 WORKER = Worker()
 AFTER_SYNC = AfterOrcaSync(WORKER)
 AUTO_APPLY = AutoApply(WORKER)
-JOB_COMMANDS = ("sync", "map_plate", "map_apply", "map_send", "set_remaining", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
+JOB_COMMANDS = ("sync", "map_plate", "map_apply", "set_remaining", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
                 "pa_read", "pa_write", "pa_link")
 PA_COMMANDS = ("pa_read", "pa_write", "pa_link")
 SETTINGS_COMMANDS = ("settings_scan", "settings_apply")
@@ -4282,7 +4619,8 @@ if orca is not None:
                     self._post({"spoolman_override": value})
                     WORKER.submit(lambda worker: spoolman_test(value), self._post)
                 elif command in ("init", "save_auto", "save_auto_apply", "save_settings_auto", "save_pa_key",
-                                 "save_pa_apply", "save_low_stock", "save_material_map", "save_log_level"):
+                                 "save_pa_apply", "save_low_stock", "save_material_map", "save_log_level",
+                                 "save_export_window"):
                     settings = load_settings()
                     info = printer_info(bundle)
                     message_text = "Saved."
@@ -4296,6 +4634,10 @@ if orca is not None:
                         settings[MATERIAL_MAP_KEY] = parse_material_map(message.get("value"))
                         save_settings(settings)
                         message_text = "Saved %d material map line(s)." % len(settings[MATERIAL_MAP_KEY])
+                    elif command == "save_export_window":
+                        if message.get("value") in EXPORT_MODES:
+                            settings[EXPORT_KEY] = message["value"]
+                            save_settings(settings)
                     elif command == "save_log_level":
                         if message.get("value") in LOG_LEVELS:
                             settings[LOG_LEVEL_KEY] = message["value"]
@@ -4339,6 +4681,7 @@ if orca is not None:
                              "spoolman_override": settings[SPOOLMAN_OVERRIDE_KEY],
                              "material_map": format_material_map(settings[MATERIAL_MAP_KEY]),
                              "settings_auto": settings[SETTINGS_AUTO_KEY],
+                             "export_window": settings[EXPORT_KEY],
                              "pa_apply": settings[PA_APPLY_KEY], "pa_key": printer_pa_key(settings, info),
                              "printer": printer_line(info), "done": True,
                              "message": "" if command == "init" else message_text}
@@ -4447,6 +4790,54 @@ if orca is not None:
                 reply["error"] = "Spoolman not found: %s" % reply["error"]
             super()._post(reply)
 
+    class U1Export(orca.slicing.SlicingPipelineCapabilityBase):
+        """Export step for the Snapmaker U1: the export window, then "; lanetag_*" lines in the file."""
+
+        def get_name(self):
+            return "LaneTag U1 export"
+
+        def execute(self, ctx):
+            if ctx.step != orca.slicing.Step.psGCodePostProcess or not ctx.gcode_path:
+                return orca.ExecutionResult.success()
+            try:
+                settings = load_settings()
+                if settings[EXPORT_KEY] == "off" or not is_u1_printer(ctx.config_value("printer_model")):
+                    return orca.ExecutionResult.success()
+                host = (ctx.config_value("print_host") or "").strip()
+                if not host:
+                    return orca.ExecutionResult.success("LaneTag: no printer host, file unchanged")
+                try:
+                    moonraker = Moonraker.find(moonraker_candidates(host))
+                except RuntimeError as error:
+                    return orca.ExecutionResult.success("LaneTag: printer not reached (%s), file unchanged" % error)
+                if map_target(moonraker) != "u1":
+                    return orca.ExecutionResult.success()
+                review = None
+                ui = getattr(getattr(orca, "host", None), "ui", None)
+                if settings[EXPORT_KEY] == "show" and ui is not None and hasattr(ui, "create_window"):
+                    def cancelled():
+                        try:
+                            return bool(ctx.cancelled())
+                        except Exception:
+                            return False
+                    review = lambda job, refresh: export_dialog(ui, job, refresh, cancelled)  # noqa: E731
+                title = re.sub(r"\.gcode$", "", os.path.basename(getattr(ctx, "output_name", "") or ctx.gcode_path),
+                               flags=re.IGNORECASE)
+                ok, text, answer = export_print_options(ctx.gcode_path, moonraker, settings[EXPORT_CHOICES_KEY],
+                                                        review, title)
+                if answer:
+                    settings = load_settings()
+                    settings[EXPORT_CHOICES_KEY] = answer["choices"]
+                    if answer["window_off"]:
+                        settings[EXPORT_KEY] = "auto"
+                    save_settings(settings)
+            except Exception as error:
+                log_event("info", "export_error", error=str(error))
+                return orca.ExecutionResult.success("LaneTag: export step failed (%s), file unchanged" % error)
+            if not ok:
+                return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "LaneTag: " + text)
+            return orca.ExecutionResult.success("LaneTag: " + text)
+
     @orca.plugin
     class LaneTagOrcaSyncPlugin(orca.base):
         def register_capabilities(self):
@@ -4456,3 +4847,4 @@ if orca is not None:
                 pass
             orca.register_capability(LaneTagTab)
             orca.register_capability(SpoolmanTab)
+            orca.register_capability(U1Export)
