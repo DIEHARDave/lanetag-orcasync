@@ -785,6 +785,21 @@ class MapMoonraker:
         fil = self.SPOOLS[path.rsplit("/", 1)[1]]
         return {"filament": dict(fil, vendor={"name": "Sunlu"})}
 
+    def query(self, *objects):
+        return {}
+
+
+class U1Moonraker(MapMoonraker):
+    def __init__(self, state="standby"):
+        self.state, self.sent, self.url = state, [], "http://u1"
+
+    def query(self, *objects):
+        return {"print_task_config": {"extruder_map_table": [0, 1, 2, 3] + [0] * 28},
+                "print_stats": {"state": self.state}}
+
+    def gcode(self, script):
+        self.sent.append(script)
+
 
 class MapPlateTest(unittest.TestCase):
     def test_split_values(self):
@@ -850,6 +865,39 @@ class MapPlateTest(unittest.TestCase):
         self.assertTrue(rows[0]["status"].startswith("Selected Sunlu PLA+ 2.0, PA 0.03"))
         self.assertIn("plate color kept", rows[0]["status"])
         self.assertIn("preset kept", rows[1]["status"])
+
+
+class SendMapTest(unittest.TestCase):
+    PICKS = [{"slot": 1, "lane": 3}, {"slot": 2, "lane": 1}]
+
+    def test_script(self):
+        self.assertEqual(osp.u1_map_script(self.PICKS + [{"slot": 3, "lane": 9}, {"slot": "x", "lane": 1}]),
+                         ["SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER=2",
+                          "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=1 MAP_EXTRUDER=0"])
+
+    def test_sends_when_idle(self):
+        printer = U1Moonraker()
+        old = osp.log_event
+        osp.log_event = lambda *a, **k: None
+        try:
+            text = osp.send_map(printer, self.PICKS)
+        finally:
+            osp.log_event = old
+        self.assertEqual(printer.sent, ["SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=0 MAP_EXTRUDER=2\n"
+                                        "SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=1 MAP_EXTRUDER=0"])
+        self.assertEqual(text, "T0->head 3, T1->head 1")
+
+    def test_refused_while_printing(self):
+        printer = U1Moonraker("printing")
+        with self.assertRaises(ValueError):
+            osp.send_map(printer, self.PICKS)
+        self.assertEqual(printer.sent, [])
+
+    def test_refused_on_other_printers(self):
+        with self.assertRaises(ValueError):
+            osp.send_map(MapMoonraker(), self.PICKS)
+        self.assertEqual(osp.map_target(MapMoonraker()), "")
+        self.assertEqual(osp.map_target(U1Moonraker()), "u1")
 
 
 class SpoolmanOverrideTest(unittest.TestCase):

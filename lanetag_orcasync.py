@@ -1166,6 +1166,10 @@ class Moonraker:
         path = "/printer/objects/query?" + "&".join(urllib.parse.quote(o) for o in objects)
         return self._request(path).get("result", {}).get("status") or {}
 
+    def gcode(self, script):
+        """Run G-code on the printer (Moonraker /printer/gcode/script)."""
+        return self._request("/printer/gcode/script", {"script": script})
+
     def spoolman(self, path, method="GET", body=None, missing_ok=False):
         if _spoolman_override:  # the user's Spoolman server wins over the printer's [spoolman] server
             return spoolman_direct(_spoolman_override, path, method, body, missing_ok)
@@ -1659,10 +1663,51 @@ def printer_lanes(moonraker, snap):
     return lanes
 
 
+def map_target(moonraker):
+    """"u1" when the printer takes a tool map before the print (the Snapmaker U1's print_task_config
+    extruder_map_table, SET_PRINT_EXTRUDER_MAP); "" when the export plugin maps (Zmod, Kiln) or nothing does."""
+    try:
+        status = moonraker.query("print_task_config")
+    except RuntimeError:
+        return ""
+    return "u1" if "extruder_map_table" in (status.get("print_task_config") or {}) else ""
+
+
 def map_plate(moonraker, snap):
-    """{"map_rows", "map_lanes"} for the Map plate to lanes table; changes nothing."""
+    """{"map_rows", "map_lanes", "map_target"} for the Map plate to lanes table; changes nothing."""
     lanes = printer_lanes(moonraker, snap)
-    return {"map_rows": plan_map(plate_slots(snap), lanes), "map_lanes": lanes}
+    return {"map_rows": plan_map(plate_slots(snap), lanes), "map_lanes": lanes, "map_target": map_target(moonraker)}
+
+
+def u1_map_script(picks, heads=4):
+    """SET_PRINT_EXTRUDER_MAP lines for picks [{"slot", "lane"}]: slot n is tool T(n-1), lane m is head m-1."""
+    lines = []
+    for pick in picks:
+        try:
+            tool, head = int(pick.get("slot")) - 1, int(pick.get("lane")) - 1
+        except (TypeError, ValueError):
+            continue
+        if 0 <= tool < 32 and 0 <= head < heads:
+            lines.append("SET_PRINT_EXTRUDER_MAP CONFIG_EXTRUDER=%d MAP_EXTRUDER=%d" % (tool, head))
+    return lines
+
+
+def send_map(moonraker, picks):
+    """Send the tool map to a Snapmaker U1 for its next print. The U1 refuses a map while it prints and
+    forgets it when a print ends; a print started from its screen or app with a map of its own replaces it."""
+    if map_target(moonraker) != "u1":
+        raise ValueError("This printer takes its tool map at export (Zmod Preprocess or Kiln IFS Tool Map), "
+                         "not from here")
+    state = ((moonraker.query("print_stats").get("print_stats") or {}).get("state") or "")
+    if state in ("printing", "paused"):
+        raise ValueError("The U1 is %s: it takes a tool map only between prints" % state)
+    lines = u1_map_script(picks)
+    if not lines:
+        raise ValueError("No slot has a lane")
+    moonraker.gcode("\n".join(lines))
+    log_event("info", "send_map", host=moonraker.url, lines=lines)
+    return ", ".join("T%d->head %d" % (int(p["slot"]) - 1, int(p["lane"])) for p in picks
+                     if p.get("slot") and p.get("lane"))
 
 
 def apply_map_presets(moonraker, snap, picks):
@@ -1966,7 +2011,10 @@ slots. At export, Zmod Preprocess or Kiln IFS Tool Map sends each tool to the la
 Map plate to lanes shows those picks here and changes nothing. Apply presets, keep colors then gives each slot
 the preset of the spool in its lane, keeping the plate's color, so the print uses that spool's settings.</p>
 <div class="row"><button id="mapPlate">Map plate to lanes</button>
-  <button id="mapApply" disabled>Apply presets, keep colors</button></div>
+  <button id="mapApply" disabled>Apply presets, keep colors</button>
+  <button id="mapSend" hidden disabled>Send map to printer</button></div>
+<p class="note" id="mapSendNote" hidden>Snapmaker U1: Send map to printer sets which head each tool uses, for the
+next print started from OrcaSlicer. Send it while the printer is idle; it is forgotten when that print ends.</p>
 <table id="mapTable" hidden><thead><tr><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
 <div class="status" id="plateMapStatus"></div>
 
@@ -2061,13 +2109,14 @@ when you report a problem.</p>
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Each command reports in its own section.
-const SECTION = {sync: 'syncStatus', map_plate: 'plateMapStatus', map_apply: 'plateMapStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
+const SECTION = {sync: 'syncStatus', map_plate: 'plateMapStatus', map_apply: 'plateMapStatus', map_send: 'plateMapStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
                  settings_scan: 'settingsStatus', settings_apply: 'settingsStatus', pa_read: 'paStatus', pa_write: 'paStatus'};
 let missing = [], ids = [], settingsRows = [], settingsDir = '', paRows = [], busy = false, last = 'sync';
 function setBusy(value) {
   busy = value;
   ['sync', 'mapPlate', 'scan', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
   $('mapApply').disabled = value || !mapRows.some(r => r.lane != null);
+  $('mapSend').disabled = value || !mapRows.some(r => r.lane != null);
   $('paWrite').disabled = value || !paRows.some(r => r.filament_id != null);
   $('applySettings').disabled = value || !settingsRows.some(settingsChanges);
   $('create').disabled = value || !missing.length;
@@ -2081,7 +2130,9 @@ function send(command, extra) {
 }
 $('sync').onclick = () => send('sync');
 $('mapPlate').onclick = () => send('map_plate');
-$('mapApply').onclick = () => send('map_apply', {picks: mapRows.filter(r => r.lane != null).map(r => ({slot: r.slot, lane: r.lane}))});
+const mapPicks = () => mapRows.filter(r => r.lane != null).map(r => ({slot: r.slot, lane: r.lane}));
+$('mapApply').onclick = () => send('map_apply', {picks: mapPicks()});
+$('mapSend').onclick = () => send('map_send', {picks: mapPicks()});
 $('auto').onchange = () => orca.postMessage({command: 'save_auto', auto: $('auto').checked});
 $('autoApply').onchange = () => orca.postMessage({command: 'save_auto_apply', value: $('autoApply').checked});
 $('lowStock').onchange = () => orca.postMessage({command: 'save_low_stock', value: $('lowStock').value});
@@ -2209,7 +2260,7 @@ function renderMap(rows, lanes, results) {
     return '<tr><td>' + r.slot + '</td><td>' + chip(r.color) + esc(r.type || '?') + '<div class="dim">' + esc(r.preset) +
       '</div></td><td><select data-slot="' + r.slot + '">' + options + '</select></td><td>' + spool + '</td><td>' + note + '</td></tr>';
   }).join('') || '<tr><td colspan="5" class="dim">No filament slots</td></tr>';
-  $('mapApply').disabled = busy || !mapRows.some(r => r.lane != null);
+  $('mapApply').disabled = $('mapSend').disabled = busy || !mapRows.some(r => r.lane != null);
 }
 $('mapTable').onchange = e => {
   const sel = e.target.closest('select');
@@ -2312,7 +2363,10 @@ orca.onMessage(m => {
   }
   if (!m.done && !m.error) return;
   if (m.sync) renderSync(m.sync);
-  if (m.map_rows) renderMap(m.map_rows, m.map_lanes);
+  if (m.map_rows) {
+    $('mapSend').hidden = $('mapSendNote').hidden = m.map_target !== 'u1';
+    renderMap(m.map_rows, m.map_lanes);
+  }
   if (m.map_applied) renderMap(null, null, m.map_applied);
   if (m.stock) {
     syncRows.forEach(r => { if (r.spool === m.stock.spool) Object.assign(r, m.stock); });
@@ -3831,6 +3885,9 @@ def run_command(worker, command, message, snap):
             reply["message"] = "%d slot(s) matched to lanes%s. Nothing changed yet." % (
                 len(reply["map_rows"]), "; %d need a look" % warn if warn else "")
             return reply
+        if command == "map_send":
+            text = send_map(moonraker, message.get("picks") or [])
+            return {"message": "Sent to the U1 for its next print: %s." % text}
         if command == "map_apply":
             worker.syncing = True
             try:
@@ -4079,7 +4136,7 @@ def spoolman_test(base):
 WORKER = Worker()
 AFTER_SYNC = AfterOrcaSync(WORKER)
 AUTO_APPLY = AutoApply(WORKER)
-JOB_COMMANDS = ("sync", "map_plate", "map_apply", "set_remaining", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
+JOB_COMMANDS = ("sync", "map_plate", "map_apply", "map_send", "set_remaining", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
                 "pa_read", "pa_write", "pa_link")
 PA_COMMANDS = ("pa_read", "pa_write", "pa_link")
 SETTINGS_COMMANDS = ("settings_scan", "settings_apply")
