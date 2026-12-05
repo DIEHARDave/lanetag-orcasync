@@ -193,7 +193,13 @@ Each new preset:
 
 Bundle presets are read-only templates. To tune one, edit it and save it as your own preset with the **LT-** taken off the name ("Sunlu HS PLA+ 2.0", or "Sunlu HS PLA+ 2.0 @Printer"). Your copy then wins the match.
 
-**Find replaced templates** lists the templates one of your own presets replaces: a template with the same name as your preset, without the LT- (an older template without the prefix counts too). A template that a preset inherits from is never listed. **Delete selected** deletes the ticked templates' files and reloads the bundle. That can't be undone, but **Find missing presets** offers the preset again if no preset matches it any more.
+To clean up the bundle:
+
+- **Find replaced templates** lists the templates one of your own presets replaces: a template with the same name as your preset, without the LT- (an older template without the prefix counts too). They come ticked.
+- **Show all templates** lists every LaneTag template, unticked; the header box ticks them all. Use it for templates made before the LT- prefix: a template named "Sunlu PLA+" holds that name, so you can't save your own "Sunlu PLA+" until it is gone.
+- **Delete selected** asks for a second click, then deletes the ticked templates' files and reloads the bundle.
+
+A template that a preset inherits from is never listed. A project slot that used a deleted template loses it. Deleting can't be undone, but **Find missing presets** offers the preset again, now named with LT-, if no preset matches its spools.
 
 ## Filament settings ↔ Spoolman
 

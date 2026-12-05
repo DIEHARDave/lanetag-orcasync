@@ -44,11 +44,19 @@ class ReplacedTemplatesTest(unittest.TestCase):
         # an older template without the prefix that your preset of the same name shadows counts too
         self.assertEqual(sorted(r["label"] for r in rows), ["Eryone Silk PLA", "LT-JAYO PLA"])
         self.assertEqual(rows[1]["replaced_by"], "JAYO PLA")
-        deleted = osp.delete_templates(self.snap(), ["_local/spoolman/LT-JAYO PLA", "_local/spoolman/LT-Sunlu PETG"])
+        deleted = osp.delete_templates(self.snap(), ["_local/spoolman/LT-JAYO PLA"])
         self.assertEqual(deleted, ["LT-JAYO PLA"])
         self.assertFalse(os.path.exists(os.path.join(self.bundle, "LT-JAYO PLA.json")))
         self.assertTrue(os.path.exists(os.path.join(self.bundle, "LT-Sunlu PETG.json")))
 
+
+    def test_every_lists_all_but_inherited_and_deletes_any(self):
+        rows = osp.replaced_templates(self.snap(), every=True)
+        self.assertEqual(sorted(r["label"] for r in rows), ["Eryone Silk PLA", "LT-JAYO PLA", "LT-Sunlu PETG"])
+        self.assertEqual([r["replaced_by"] for r in rows if r["label"] == "LT-Sunlu PETG"], [""])
+        deleted = osp.delete_templates(self.snap(), ["_local/spoolman/LT-Sunlu PETG", "_local/spoolman/LT-Kept PLA"])
+        self.assertEqual(deleted, ["LT-Sunlu PETG"])  # LT-Kept PLA: a preset inherits from it
+        self.assertTrue(os.path.exists(os.path.join(self.bundle, "LT-Kept PLA.json")))
 
 if __name__ == "__main__":
     unittest.main()

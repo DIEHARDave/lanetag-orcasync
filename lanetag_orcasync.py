@@ -2976,9 +2976,10 @@ def create_presets(items, snap):
     return created
 
 
-def replaced_templates(snap):
+def replaced_templates(snap, every=False):
     """LaneTag Presets templates that one of your own presets replaces: same name without "LT-" (any
-    printer). A template a preset inherits from is kept. [{"name", "label", "replaced_by", "file"}]"""
+    printer); every=True: all of them ("replaced_by" "" when none does). A template a preset inherits
+    from is never listed. [{"name", "label", "replaced_by", "file"}]"""
     own = {}
     for name, item in snap["others"].items():
         if item.get("rank") == RANK_USER:
@@ -2992,18 +2993,19 @@ def replaced_templates(snap):
             continue
         mine = own.get(item["base"].casefold())
         path = os.path.normcase(os.path.abspath(item["file"]))
-        if not mine or name in inherited or not path.startswith(bundle_dir + os.sep):
+        if (not mine and not every) or name in inherited or not path.startswith(bundle_dir + os.sep):
             continue
         seen.add(name)
-        rows.append({"name": name, "label": item["label"], "replaced_by": mine, "file": item["file"]})
+        rows.append({"name": name, "label": item["label"], "replaced_by": mine or "", "file": item["file"]})
     return rows
 
 
 def delete_templates(snap, names):
-    """Delete the chosen replaced templates' files and reload the bundle; returns the deleted labels."""
+    """Delete the chosen templates' files (any template no preset inherits from) and reload the bundle;
+    returns the deleted labels."""
     wanted = set(names or [])
     deleted = []
-    for row in replaced_templates(snap):
+    for row in replaced_templates(snap, every=True):
         if row["name"] in wanted:
             os.remove(row["file"])
             deleted.append(row["label"])
@@ -3173,12 +3175,16 @@ nothing in Orca. Presets updated from Spoolman load at OrcaSlicer's next start (
 <div class="row"><button id="scan">Find missing presets</button>
   <button id="create" disabled>Create selected</button></div>
 <table id="missTable" hidden><thead><tr><th></th><th>Preset name</th><th>Inherits</th><th>Defaults</th><th>Spoolman filaments</th></tr></thead><tbody></tbody></table>
-<p class="note">Templates you have replaced: a LaneTag Presets template with the same name as one of your own
-presets (without the <b>LT-</b>). A template a preset inherits from is never listed. Deleting can't be undone,
-but Create missing presets makes it again.</p>
+<p class="note">Clean up templates. <b>Find replaced templates</b> lists the ones with the same name as one of your
+own presets (without the <b>LT-</b>). <b>Show all templates</b> lists every LaneTag template, for example older
+ones made without <b>LT-</b> whose name you want for your own preset: tick the ones to delete. A template a preset
+inherits from is never listed. A project slot that uses a deleted template loses it. Deleting can't be undone,
+but Create missing presets makes a template again.</p>
 <div class="row"><button id="scanRepl">Find replaced templates</button>
+  <button id="scanAll">Show all templates</button>
   <button id="deleteRepl" disabled>Delete selected</button></div>
-<table id="replTable" hidden><thead><tr><th></th><th>Template</th><th>Your preset</th></tr></thead><tbody></tbody></table>
+<table id="replTable" hidden><thead><tr><th><input type="checkbox" id="replAll" title="Tick all"></th><th>Template</th>
+  <th>Your preset</th></tr></thead><tbody></tbody></table>
 <div class="status" id="missStatus"></div>
 
 <h2>Filament ids for Spoolman</h2>
@@ -3223,10 +3229,10 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 // Each command reports in its own section.
 const SECTION = {sync: 'syncStatus', map_plate: 'plateMapStatus', map_apply: 'plateMapStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_replaced: 'missStatus', delete_replaced: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
                  settings_scan: 'settingsStatus', settings_apply: 'settingsStatus', pa_read: 'paStatus', pa_write: 'paStatus'};
-let missing = [], replaced = [], ids = [], settingsRows = [], settingsDir = '', paRows = [], busy = false, last = 'sync';
+let missing = [], replaced = [], replEvery = false, ids = [], settingsRows = [], settingsDir = '', paRows = [], busy = false, last = 'sync';
 function setBusy(value) {
   busy = value;
-  ['sync', 'mapPlate', 'scan', 'scanRepl', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
+  ['sync', 'mapPlate', 'scan', 'scanRepl', 'scanAll', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
   $('deleteRepl').disabled = value || !replaced.length;
   $('mapApply').disabled = value || !mapRows.some(r => r.lane != null);
   $('paWrite').disabled = value || !paRows.some(r => r.filament_id != null);
@@ -3312,19 +3318,35 @@ $('logShow').onclick = () => orca.postMessage({command: 'log_read'});
 $('logClear').onclick = () => orca.postMessage({command: 'log_clear'});
 $('scan').onclick = () => send('scan');
 $('scanRepl').onclick = () => send('scan_replaced');
+$('scanAll').onclick = () => send('scan_replaced', {every: true});
+$('replAll').onchange = () => document.querySelectorAll('#replTable tbody input[type=checkbox]')
+  .forEach(b => b.checked = $('replAll').checked);
 $('deleteRepl').onclick = () => {
   const names = [];
   document.querySelectorAll('#replTable tbody tr[data-i]').forEach(tr => {
     if (tr.querySelector('input[type=checkbox]').checked) names.push(replaced[Number(tr.dataset.i)].name);
   });
-  if (names.length) send('delete_replaced', {names});
+  if (!names.length) return;
+  // Two clicks: the first asks, a second within 5 seconds deletes.
+  const b = $('deleteRepl');
+  if (b.dataset.armed !== String(names.length)) {
+    b.dataset.armed = String(names.length); b.textContent = 'Click again to delete ' + names.length + ' template(s)';
+    clearTimeout(b._t); b._t = setTimeout(disarmDelete, 5000);
+    return;
+  }
+  disarmDelete();
+  send('delete_replaced', {names, every: replEvery});
 };
-function renderReplaced(rows) {
-  replaced = rows;
+function disarmDelete() { const b = $('deleteRepl'); delete b.dataset.armed; b.textContent = 'Delete selected'; }
+// Replaced templates come ticked; "Show all" lists every template unticked, to pick the ones to delete.
+function renderReplaced(rows, every) {
+  replaced = rows; replEvery = !!every;
   $('replTable').hidden = false;
-  $('replTable').tBodies[0].innerHTML = rows.map((r, i) => '<tr data-i="' + i + '"><td><input type="checkbox" checked></td><td>' +
-    esc(r.label) + '</td><td>' + esc(r.replaced_by) + '</td></tr>').join('') ||
-    '<tr><td colspan="3" class="dim">No template is replaced by your own preset</td></tr>';
+  $('replAll').checked = !every && rows.length > 0;
+  $('replTable').tBodies[0].innerHTML = rows.map((r, i) => '<tr data-i="' + i + '"><td><input type="checkbox"' +
+    (every ? '' : ' checked') + '></td><td>' + esc(r.label) + '</td><td>' +
+    (r.replaced_by ? esc(r.replaced_by) : '<span class="dim">—</span>') + '</td></tr>').join('') ||
+    '<tr><td colspan="3" class="dim">' + (every ? 'No LaneTag templates' : 'No template is replaced by your own preset') + '</td></tr>';
   $('deleteRepl').disabled = busy || !rows.length;
 }
 $('findPush').onclick = () => send('settings_scan', {direction: 'push'});
@@ -3559,7 +3581,7 @@ orca.onMessage(m => {
     renderSync(syncRows);
   }
   if (m.missing) renderMissing(m.missing);
-  if (m.replaced) renderReplaced(m.replaced);
+  if (m.replaced) renderReplaced(m.replaced, m.replaced_every);
   if (m.ids) renderIds(m.ids);
   if (m.settings_rows) renderSettings(m.settings_rows, m.settings_direction);
   if (m.pa_rows) renderPa(m.pa_rows);
@@ -5054,13 +5076,17 @@ def run_command(worker, command, message, snap):
     if command == "spoolman" and _spoolman_override:
         return {"spoolman": _spoolman_override}
     if command == "scan_replaced":  # presets only: no printer needed
-        rows = replaced_templates(snap)
-        return {"replaced": rows, "message": "%d template(s) replaced by your own preset." % len(rows)}
+        every = bool(message.get("every"))
+        rows = replaced_templates(snap, every)
+        return {"replaced": rows, "replaced_every": every,
+                "message": "%d LaneTag template(s)." % len(rows) if every
+                else "%d template(s) replaced by your own preset." % len(rows)}
     if command == "delete_replaced":
         deleted = delete_templates(snap, message.get("names"))
         log_event("info", "delete_templates", presets=deleted)
-        return {"replaced": replaced_templates(snap) if not deleted else [r for r in replaced_templates(snap)
-                                                                           if r["label"] not in deleted],
+        every = bool(message.get("every"))
+        return {"replaced": [r for r in replaced_templates(snap, every) if r["label"] not in deleted],
+                "replaced_every": every,
                 "message": "Deleted %d template(s): %s" % (len(deleted), ", ".join(deleted) or "none")}
     try:
         moonraker = worker.connect(snap.get("print_host"))
