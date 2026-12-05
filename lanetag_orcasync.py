@@ -1795,15 +1795,18 @@ def apply_map_presets(moonraker, snap, picks):
     return rows
 
 
-# Export window (Snapmaker U1). At export, OrcaSlicer's G-code goes through this plugin: a window shows
+# Export window (Snapmaker U1, Flashforge Creator 5). At export, OrcaSlicer's G-code goes through this plugin: a window shows
 # each tool the file uses with the lane picked for it (material first, then color), plus bed leveling,
 # timelapse and auto pressure advance. Continue writes the choices near the top of the file:
 #   ; lanetag_map = 0:2,1:0          slicer tool : toolhead, both from 0
 #   ; lanetag_bed_level = 1
 #   ; lanetag_timelapse = 0
 #   ; lanetag_auto_pa = missing      missing | always | off
-# LaneTag for Klipper on the U1 applies them when SDCARD_PRINT_FILE starts that file. Zmod and Kiln
-# printers have their own export window (Zmod Preprocess, Kiln IFS Tool Map); this one leaves them alone.
+# LaneTag for Klipper on the printer applies them when the print starts: on the U1 at SDCARD_PRINT_FILE,
+# on the Creator 5 (Zmod) at _ZSDCARD_PRINT_FILE, which both of OrcaSlicer's host types reach (Moonraker,
+# and Flashforge through Zmod's orca_ff service). With "Use 3MF instead of G-code" OrcaSlicer runs this
+# step on each plate's G-code before packing it, on its GUI thread: no window can show there, so the
+# automatic picks and the last choices are written.
 
 EXPORT_KEY = "export_window"  # settings: show | auto (no window, last choices) | off
 EXPORT_MODES = ("show", "auto", "off")
@@ -1827,6 +1830,47 @@ def export_choices(value):
 def is_u1_printer(model):
     """The printer preset's printer_model names a Snapmaker U1 (no network call for other printers)."""
     return bool(re.search(r"\bU1\b", str(model or ""), re.IGNORECASE))
+
+
+def is_c5_printer(model):
+    """The printer preset's printer_model names a Flashforge Creator 5 (Pro)."""
+    return bool(re.search(r"\bCreator\s*5\b", str(model or ""), re.IGNORECASE))
+
+
+EXPORT_PRINTERS = {"u1": "Snapmaker U1", "c5": "Creator 5"}
+FLASHFORGE_PORTS = (8898, 8899)  # OrcaSlicer's Flashforge host type; Moonraker is on 7125 then
+
+
+def export_hosts(host):
+    """Moonraker base URLs for a print_host; a Flashforge host type address (port 8898) means :7125."""
+    host = (host or "").strip().strip('"').strip()
+    parts = urllib.parse.urlsplit(host if re.match(r"^https?://", host, re.IGNORECASE) else "http://" + host)
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if parts.hostname and port in FLASHFORGE_PORTS:
+        return ["http://%s:%d" % (parts.hostname, MOONRAKER_PORT)]
+    return moonraker_candidates(host)
+
+
+def c5_target(moonraker):
+    """True when the printer is a Zmod tool changer (Creator 5: zmod_color with more than one tool)."""
+    try:
+        status = moonraker.query("zmod_color").get("zmod_color") or {}
+    except RuntimeError:
+        return False
+    try:
+        return int(status.get("total_tools") or 1) > 1
+    except (TypeError, ValueError):
+        return False
+
+
+def on_gui_thread(ctx):
+    """True when no window can show: OrcaSlicer runs the step on its GUI thread when it packs the G-code
+    into a .3mf ("Use 3MF instead of G-code", Export plate sliced file)."""
+    name = str(getattr(ctx, "output_name", "") or "")
+    return name.lower().endswith(".3mf")
 
 
 def gcode_values(lines, key):
@@ -1913,11 +1957,12 @@ def printer_print_setup(moonraker):
     return bool((status.get("pressure_advance") or {}).get("print_setup"))
 
 
-def export_job(moonraker, lines, title, choices):
+def export_job(moonraker, lines, title, choices, printer="u1"):
     """What the export window shows: the file's tools with a lane picked for each, the lanes,
     the choices and whether the printer applies them."""
     lanes = export_lanes(moonraker)
-    return {"title": title, "printer": moonraker.url, "thumbnail": gcode_thumbnail(lines),
+    return {"title": title, "printer": moonraker.url, "printer_name": EXPORT_PRINTERS.get(printer, printer),
+            "thumbnail": gcode_thumbnail(lines),
             "tools": plan_map(gcode_tools(lines), lanes), "lanes": lanes, "choices": export_choices(choices),
             "print_setup": printer_print_setup(moonraker)}
 
@@ -1953,21 +1998,24 @@ def clean_picks(value, tools):
     return picks
 
 
-def export_print_options(path, moonraker, choices, review=None, title=""):
-    """Write the U1 print options into the G-code at path. review(job, refresh) -> export_dialog's
+def export_print_options(path, moonraker, choices, review=None, title="", printer="u1"):
+    """Write the print options into the G-code at path. review(job, refresh) -> export_dialog's
     answer; None writes the automatic picks and the given choices. Returns (ok, message, answer):
     answer {"choices", "window_off"} to save, or None."""
     with open(path, "r", encoding="utf-8", errors="replace", newline="") as handle:
         lines = handle.readlines()
-    job = export_job(moonraker, lines, title or os.path.basename(path), choices)
+    job = export_job(moonraker, lines, title or os.path.basename(path), choices, printer)
     if not job["tools"]:
         return True, "no tools used: file unchanged", None
     picks = {row["tool"]: row["lane"] for row in job["tools"] if row["lane"]}
     answer = None
     if review is not None:
-        action, data = review(job, lambda: export_job(moonraker, lines, job["title"], choices))
+        action, data = review(job, lambda: export_job(moonraker, lines, job["title"], choices, printer))
         if action == "cancel":
             return False, data, None
+        if action == "auto":  # the window never showed: automatic picks, the last choices
+            review = None
+    if review is not None:
         data = data if isinstance(data, dict) else {}
         answer = {"choices": export_choices(data.get("choices") or choices),
                   "window_off": bool(data.get("window_off"))}
@@ -1987,21 +2035,26 @@ def export_print_options(path, moonraker, choices, review=None, title=""):
         "on" if choices["timelapse"] else "off", choices["auto_pa"], note), answer
 
 
-def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0):
+def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=8.0):
     """The export window; returns ("apply", {"map": {tool: lane}, "choices", "window_off"}),
-    ("skip", {"choices", "window_off"}) or ("cancel", reason). Runs on the slicing thread: the window's
-    callbacks only queue messages (the kiln-orca review window pattern)."""
+    ("skip", {"choices", "window_off"}), ("cancel", reason) or ("auto", reason) when the window never
+    showed within first seconds. Runs on the slicing thread: the window's callbacks only queue messages
+    (the kiln-orca review window pattern)."""
     messages = queue.Queue()
     closed = threading.Event()
     beat = [time.monotonic()]
+    shown = [False]
+    start = time.monotonic()
 
     def on_message(message):
         if isinstance(message, dict) and message.get("action") in ("ready", "heartbeat"):
             beat[0] = time.monotonic()
+            shown[0] = True
             if message["action"] == "heartbeat":
                 return
         messages.put(message)
-    window = ui.create_window(html=EXPORT_HTML, title="LaneTag: Snapmaker U1 print", width=620,
+    title = "LaneTag: %s print" % (job.get("printer_name") or "Snapmaker U1")
+    window = ui.create_window(html=EXPORT_HTML, title=title, width=620,
                               height=min(900, 420 + 64 * len(job["tools"])), style=ui.WINDOW_MODAL,
                               on_message=on_message, on_close=closed.set)
     try:
@@ -2010,6 +2063,8 @@ def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0):
                 return "cancel", "export window closed"
             if cancelled():
                 return "cancel", "export cancelled"
+            if not shown[0] and time.monotonic() - start > first:
+                return "auto", "the export window did not open"
             if time.monotonic() - beat[0] > stall:
                 return "cancel", "the export window stopped responding"
             try:
@@ -2113,7 +2168,7 @@ function choices(){return {bed_level:$('bed_level').checked,timelapse:$('timelap
 function render(){
  if(!job)return;
  $('title').textContent=job.title;
- $('facts').textContent=job.tools.length+' tool'+(job.tools.length>1?'s':'')+' → Snapmaker U1 '+job.printer;
+ $('facts').textContent=job.tools.length+' tool'+(job.tools.length>1?'s':'')+' → '+(job.printer_name||'Snapmaker U1')+' '+job.printer;
  if(job.thumbnail){$('thumb').src=job.thumbnail;$('thumb').hidden=false;}
  const rows=$('rows');rows.replaceChildren();
  const count={};for(const t in sel)if(sel[t])count[sel[t]]=(count[sel[t]]||0)+1;
@@ -2422,10 +2477,10 @@ so the print uses that spool's settings. Do it before slicing.</p>
   <button id="mapApply" disabled>Apply presets, keep colors</button></div>
 <table id="mapTable" hidden><thead><tr><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
 <div class="status" id="plateMapStatus"></div>
-<p class="note">Snapmaker U1 export window: at export, pick the head for each tool, bed leveling, timelapse and
+<p class="note">Export window (Snapmaker U1, Creator 5): at export, pick the head for each tool, bed leveling, timelapse and
 auto PA. LaneTag for Klipper on the printer applies them when the print starts.</p>
 <div class="row"><label>Export window <select id="exportWindow">
-  <option value="show">Show it at every U1 export</option>
+  <option value="show">Show it at every export</option>
   <option value="auto">Don't show it: automatic heads, last choices</option>
   <option value="off">Off: export the file unchanged</option></select></label></div>
 
@@ -4796,53 +4851,69 @@ if orca is not None:
                 reply["error"] = "Spoolman not found: %s" % reply["error"]
             super()._post(reply)
 
+    def run_export(ctx, printer):
+        """The export step for printer ("u1" or "c5"): the export window, then "; lanetag_*" lines."""
+        if ctx.step != orca.slicing.Step.psGCodePostProcess or not ctx.gcode_path:
+            return orca.ExecutionResult.success()
+        try:
+            settings = load_settings()
+            matches = is_u1_printer if printer == "u1" else is_c5_printer
+            if settings[EXPORT_KEY] == "off" or not matches(ctx.config_value("printer_model")):
+                return orca.ExecutionResult.success()
+            host = (ctx.config_value("print_host") or "").strip()
+            if not host:
+                return orca.ExecutionResult.success("LaneTag: no printer host, file unchanged")
+            try:
+                moonraker = Moonraker.find(export_hosts(host))
+            except RuntimeError as error:
+                return orca.ExecutionResult.success("LaneTag: printer not reached (%s), file unchanged" % error)
+            reached = map_target(moonraker) == "u1" if printer == "u1" else c5_target(moonraker)
+            if not reached:
+                return orca.ExecutionResult.success()
+            review = None
+            ui = getattr(getattr(orca, "host", None), "ui", None)
+            if settings[EXPORT_KEY] == "show" and ui is not None and hasattr(ui, "create_window") \
+                    and not on_gui_thread(ctx):
+                def cancelled():
+                    try:
+                        return bool(ctx.cancelled())
+                    except Exception:
+                        return False
+                review = lambda job, refresh: export_dialog(ui, job, refresh, cancelled)  # noqa: E731
+            title = re.sub(r"(\.gcode)?(\.3mf)?$", "", os.path.basename(getattr(ctx, "output_name", "") or ctx.gcode_path),
+                           flags=re.IGNORECASE)
+            ok, text, answer = export_print_options(ctx.gcode_path, moonraker, settings[EXPORT_CHOICES_KEY],
+                                                    review, title, printer)
+            if answer:
+                settings = load_settings()
+                settings[EXPORT_CHOICES_KEY] = answer["choices"]
+                if answer["window_off"]:
+                    settings[EXPORT_KEY] = "auto"
+                save_settings(settings)
+        except Exception as error:
+            log_event("info", "export_error", error=str(error))
+            return orca.ExecutionResult.success("LaneTag: export step failed (%s), file unchanged" % error)
+        if not ok:
+            return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "LaneTag: " + text)
+        return orca.ExecutionResult.success("LaneTag: " + text)
+
     class U1Export(orca.slicing.SlicingPipelineCapabilityBase):
-        """Export step for the Snapmaker U1: the export window, then "; lanetag_*" lines in the file."""
+        """Export step for the Snapmaker U1."""
 
         def get_name(self):
             return "LaneTag U1 export"
 
         def execute(self, ctx):
-            if ctx.step != orca.slicing.Step.psGCodePostProcess or not ctx.gcode_path:
-                return orca.ExecutionResult.success()
-            try:
-                settings = load_settings()
-                if settings[EXPORT_KEY] == "off" or not is_u1_printer(ctx.config_value("printer_model")):
-                    return orca.ExecutionResult.success()
-                host = (ctx.config_value("print_host") or "").strip()
-                if not host:
-                    return orca.ExecutionResult.success("LaneTag: no printer host, file unchanged")
-                try:
-                    moonraker = Moonraker.find(moonraker_candidates(host))
-                except RuntimeError as error:
-                    return orca.ExecutionResult.success("LaneTag: printer not reached (%s), file unchanged" % error)
-                if map_target(moonraker) != "u1":
-                    return orca.ExecutionResult.success()
-                review = None
-                ui = getattr(getattr(orca, "host", None), "ui", None)
-                if settings[EXPORT_KEY] == "show" and ui is not None and hasattr(ui, "create_window"):
-                    def cancelled():
-                        try:
-                            return bool(ctx.cancelled())
-                        except Exception:
-                            return False
-                    review = lambda job, refresh: export_dialog(ui, job, refresh, cancelled)  # noqa: E731
-                title = re.sub(r"\.gcode$", "", os.path.basename(getattr(ctx, "output_name", "") or ctx.gcode_path),
-                               flags=re.IGNORECASE)
-                ok, text, answer = export_print_options(ctx.gcode_path, moonraker, settings[EXPORT_CHOICES_KEY],
-                                                        review, title)
-                if answer:
-                    settings = load_settings()
-                    settings[EXPORT_CHOICES_KEY] = answer["choices"]
-                    if answer["window_off"]:
-                        settings[EXPORT_KEY] = "auto"
-                    save_settings(settings)
-            except Exception as error:
-                log_event("info", "export_error", error=str(error))
-                return orca.ExecutionResult.success("LaneTag: export step failed (%s), file unchanged" % error)
-            if not ok:
-                return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "LaneTag: " + text)
-            return orca.ExecutionResult.success("LaneTag: " + text)
+            return run_export(ctx, "u1")
+
+    class C5Export(orca.slicing.SlicingPipelineCapabilityBase):
+        """Export step for the Flashforge Creator 5 (Zmod), Moonraker or Flashforge host type."""
+
+        def get_name(self):
+            return "LaneTag C5 export"
+
+        def execute(self, ctx):
+            return run_export(ctx, "c5")
 
     @orca.plugin
     class LaneTagOrcaSyncPlugin(orca.base):
@@ -4854,3 +4925,4 @@ if orca is not None:
             orca.register_capability(LaneTagTab)
             orca.register_capability(SpoolmanTab)
             orca.register_capability(U1Export)
+            orca.register_capability(C5Export)

@@ -103,11 +103,11 @@ The **Left** column of the Sync table shows each spool's remaining weight from S
 
 A plate that is already painted keeps its colors: untick Sync and Auto apply, so nothing changes the slots. **Find lanes** in the **LaneTag** tab picks a lane for each slot, material first, then the closest color, and changes nothing. Change a pick in the table if you want another lane. **Apply presets, keep colors** then gives each slot the preset of the spool in its lane, and that printer's pressure advance, and puts the plate's color back. A printer whose LaneTag for Klipper has `pa_override` on applies the Spoolman pressure advance itself at print time; then the slots get no pressure advance edit, because OrcaSlicer keeps only one unsaved filament edit and would ask to transfer or discard it at the next slot. Do it before slicing. At export, the printer's export window (Zmod Preprocess, Kiln IFS Tool Map, or the U1 window below) sends each tool to its lane.
 
-## Snapmaker U1 export window
+## Export window (Snapmaker U1, Creator 5)
 
-Turn it on once per print (process) preset you use on the U1: OrcaSlicer runs an export step only when the process preset's **Plugins** list has it. Add **LaneTag U1 export**, the same way as Kiln IFS Tool Map, and save the preset (a system preset becomes a user preset).
+Turn it on once per print (process) preset you use on the printer: OrcaSlicer runs an export step only when the process preset's **Plugins** list has it. Add **LaneTag U1 export** for the Snapmaker U1 or **LaneTag C5 export** for the Flashforge Creator 5 (Zmod), the same way as Kiln IFS Tool Map, and save the preset (a system preset becomes a user preset).
 
-Then, when you export or send G-code for a Snapmaker U1 (printer model "U1"), a window opens:
+Then, when you export or send G-code for that printer (printer model "U1", or "Creator 5"), a window opens:
 
 - one row per tool the file uses, with the toolhead picked for it, material first, then the closest color; change any of them;
 - **Bed leveling** and **Timelapse** on or off;
@@ -122,7 +122,15 @@ Then, when you export or send G-code for a Snapmaker U1 (printer model "U1"), a 
 ; lanetag_auto_pa = missing
 ```
 
-[LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) on the U1 applies them when the print starts. The window says so when the printer's copy is too old to do that. **Skip** exports the file unchanged; **Cancel** stops the export. The window remembers your last choices. With **Don't show this window again** it writes the automatic heads and your last choices without asking. **Export window** on the **LaneTag** tab turns the window back on, or the whole step off. Other printers are left alone and the plugin makes no network call for them.
+[LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) on the printer applies them when the print starts. The window says so when the printer's copy is too old to do that. **Skip** exports the file unchanged; **Cancel** stops the export. The window remembers your last choices. With **Don't show this window again** it writes the automatic heads and your last choices without asking. **Export window** on the **LaneTag** tab turns the window back on, or the whole step off. Other printers are left alone and the plugin makes no network call for them.
+
+### Creator 5: host types and 3MF
+
+- **Moonraker host type:** the window reads the lanes from Moonraker at the printer's address. The print starts without Zmod's color window: the file's map picks the heads.
+- **Flashforge host type** (Zmod's `orca_ff` service): the step reads Moonraker on port 7125 at the same address. OrcaSlicer's own Flashforge send dialog still opens after this window, with its own leveling, flow calibration and slot choices. The file's choices win on the printer. Pick them in one window: set **Export window** to *Don't show it* to write your last choices without this window, or leave OrcaSlicer's dialog as it is.
+- **Use 3MF instead of G-code:** OrcaSlicer runs the step on each plate's G-code before it packs the `.gcode.3mf`. That happens on OrcaSlicer's main thread, where no window can open. The step writes the automatic heads and your last choices, and LaneTag for Klipper reads them from the plate inside the 3MF. A window that doesn't open within 8 seconds does the same.
+
+Without this plugin, both host types still print: LaneTag for Klipper's `pa_auto_calibrate: missing` alone skips Zmod's Auto PA for spools with a stored value.
 
 ## Diagnostics
 

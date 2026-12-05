@@ -950,6 +950,40 @@ class ExportTest(unittest.TestCase):
         self.assertFalse(osp.is_u1_printer("Flashforge Creator 5 Pro"))
         self.assertFalse(osp.is_u1_printer(""))
 
+    def test_c5_printer_and_hosts(self):
+        self.assertTrue(osp.is_c5_printer("Flashforge Creator 5 Pro"))
+        self.assertTrue(osp.is_c5_printer("Creator5"))
+        self.assertFalse(osp.is_c5_printer("Snapmaker U1"))
+        self.assertEqual(osp.export_hosts("10.0.1.107:8898"), ["http://10.0.1.107:7125"])
+        self.assertEqual(osp.export_hosts("10.0.1.107:7125"), ["http://10.0.1.107:7125"])
+        self.assertEqual(osp.export_hosts("10.0.1.107"), ["http://10.0.1.107", "http://10.0.1.107:7125"])
+
+    def test_c5_target(self):
+        class Zmod:
+            def __init__(self, tools):
+                self.tools = tools
+
+            def query(self, *objects):
+                return {"zmod_color": {"total_tools": self.tools}}
+        self.assertTrue(osp.c5_target(Zmod(4)))
+        self.assertFalse(osp.c5_target(Zmod(1)))
+        self.assertFalse(osp.c5_target(U1Moonraker()))
+
+    def test_window_never_shown_writes_automatic_picks(self):
+        ok, text, answer = osp.export_print_options(
+            self.path, ExportMoonraker(), {"timelapse": True},
+            lambda job, refresh: ("auto", "the export window did not open"), printer="c5")
+        self.assertTrue(ok)
+        self.assertIsNone(answer)
+        self.assertIn("; lanetag_map = 0:1,1:0\n; lanetag_bed_level = 1\n; lanetag_timelapse = 1\n", self.read())
+
+    def test_on_gui_thread(self):
+        class Ctx:
+            output_name = "C:/out/plate.gcode.3mf"
+        self.assertTrue(osp.on_gui_thread(Ctx()))
+        Ctx.output_name = "plate.gcode"
+        self.assertFalse(osp.on_gui_thread(Ctx()))
+
     def test_choices(self):
         self.assertEqual(osp.export_choices(None), {"bed_level": True, "timelapse": False, "auto_pa": "missing"})
         self.assertEqual(osp.export_choices({"bed_level": False, "auto_pa": "bad"})["auto_pa"], "missing")
@@ -1033,6 +1067,26 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(action, "apply")
         self.assertEqual(data["map"], {"0": 2})
         self.assertFalse(ui.win.open)
+
+    def test_dialog_that_never_opens(self):
+        class Win:
+            def post(self, message):
+                pass
+
+            def is_open(self):
+                return True
+
+            def close(self):
+                pass
+
+        class UI:
+            WINDOW_MODAL = 1
+
+            def create_window(self, **kwargs):
+                return Win()
+        action, _reason = osp.export_dialog(UI(), {"tools": [], "printer_name": "Creator 5"}, lambda: None,
+                                            first=0.2)
+        self.assertEqual(action, "auto")
 
     def test_settings_defaults(self):
         old = osp._settings_path
