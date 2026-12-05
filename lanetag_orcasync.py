@@ -1887,8 +1887,9 @@ EXPORT_PRINTERS = {"u1": "Snapmaker U1", "c5": "Creator 5", "ad5x": "AD5X"}
 EXPORT_LANE_WORDS = {"ad5x": "Slot"}
 EXPORT_AUTO_PA = ("u1", "c5")
 # Zmod checks a G-code file's "; MD5:" line at print start (a file without one gets a warning): the
-# export step adds one there, as Zmod Preprocess does.
-EXPORT_ADD_MD5 = ("c5", "ad5x")
+# export step adds one there, and the "; zmod_color_data" line Zmod's color scan stops at, as Zmod
+# Preprocess does.
+ZMOD_EXPORTS = ("c5", "ad5x")
 FLASHFORGE_PORTS = (8898, 8899)  # OrcaSlicer's Flashforge host type; Moonraker is on 7125 then
 
 
@@ -2041,6 +2042,57 @@ def write_print_options(lines, option_lines):
     return head[:at] + [line + newline for line in option_lines] + head[at:] + lines[GCODE_HEAD_LINES:]
 
 
+ZMOD_COLOR_DATA = "; zmod_color_data ="
+
+
+def _tool_index(line):
+    """"t3 ; comment" (casefolded) -> 3, anything else -> None."""
+    command = line.split(";", 1)[0].split(" ", 1)[0].strip()
+    if len(command) > 1 and command[0] == "t":
+        try:
+            return int(command[1:])
+        except ValueError:
+            return None
+    return None
+
+
+def add_zmod_color_data(lines):
+    """lines with a "; zmod_color_data = <tools>|<colors>|<types>" line before "; HEADER_BLOCK_END", as
+    Zmod Preprocess writes it: Zmod's color scan stops at that line instead of reading the whole file.
+    Tools in the order the file first uses them; colors and types from the config block, casefolded as
+    Zmod reads them. An earlier zmod_color_data line is replaced."""
+    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    lines = [line for line in lines if not line.strip().casefold().startswith(ZMOD_COLOR_DATA)]
+    tools, highest, colors, types, header_end = [], -1, "", "", -1
+    for n, raw in enumerate(lines):
+        line = raw.strip().casefold()
+        if not line:
+            continue
+        if line[0] == "t":
+            index = _tool_index(line)
+            if index is not None:
+                if index not in tools:
+                    tools.append(index)
+                highest = max(highest, index)
+        elif line[0] == ";":
+            if line.startswith("; filament_colour ="):
+                colors = line.partition("=")[2].strip()
+            elif line.startswith("; filament_type ="):
+                types = line.partition("=")[2].strip()
+            elif line.startswith("; header_block_end") and header_end < 0:
+                header_end = n
+    if not tools:
+        tools, highest = [0], 0
+    colors = colors.split(";") if colors else []
+    types = types.split(";") if types else []
+    colors += [""] * (highest + 1 - len(colors))
+    types += [""] * (highest + 1 - len(types))
+    data = "%s %s|%s|%s%s" % (ZMOD_COLOR_DATA, ",".join(str(i) for i in tools), ",".join(colors),
+                              ",".join(types), newline)
+    at = max(header_end, 0)
+    return lines[:at] + [data] + lines[at:]
+
+
 MD5_LINE_RE = re.compile(r"^(;\s*MD5:\s*)[0-9a-fA-F]*")
 
 
@@ -2104,7 +2156,10 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
     choices = export_choices(choices)
     option_lines = print_option_lines(picks, choices, job["auto_pa"])
     with open(path, "w", encoding="utf-8", newline="") as handle:
-        handle.writelines(fix_md5(write_print_options(lines, option_lines), add=printer in EXPORT_ADD_MD5))
+        out = write_print_options(lines, option_lines)
+        if printer in ZMOD_EXPORTS:  # Zmod
+            out = add_zmod_color_data(out)
+        handle.writelines(fix_md5(out, add=printer in ZMOD_EXPORTS))
     log_event("info", "export", host=moonraker.url, lines=option_lines)
     word = job["lane_word"].lower()
     text = ", ".join("T%d->%s %d" % (tool, word, lane) for tool, lane in sorted(picks.items()))

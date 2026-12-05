@@ -996,6 +996,16 @@ class ExportTest(unittest.TestCase):
     def test_u1_file_without_md5_stays_without(self):
         osp.export_print_options(self.path, ExportMoonraker(), None, printer="u1")
         self.assertNotIn("; MD5:", self.read())
+        self.assertNotIn("zmod_color_data", self.read())
+
+    def test_zmod_color_data_in_header(self):
+        osp.export_print_options(self.path, ExportMoonraker(), None, printer="c5")
+        osp.export_print_options(self.path, ExportMoonraker(), None, printer="c5")  # again: still one line
+        lines = self.read().splitlines()
+        data = [n for n, line in enumerate(lines) if line.startswith("; zmod_color_data =")]
+        self.assertEqual(len(data), 1)
+        self.assertEqual(lines[data[0]], "; zmod_color_data = 0,1|#d01010,#ffffff,#00ff00,#000000|petg,pla,pla,pla")
+        self.assertEqual(lines[data[0] + 1], "; HEADER_BLOCK_END")
 
     def test_window_never_shown_writes_automatic_picks(self):
         ok, text, answer = osp.export_print_options(
