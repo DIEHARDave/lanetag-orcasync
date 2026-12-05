@@ -1835,7 +1835,7 @@ def apply_map_presets(moonraker, snap, picks):
     return rows
 
 
-# Export window (Snapmaker U1, Flashforge Creator 5). At export, OrcaSlicer's G-code goes through this plugin: a window shows
+# Export window (Snapmaker U1; Zmod: Flashforge Creator 5, AD5X). At export, OrcaSlicer's G-code goes through this plugin: a window shows
 # each tool the file uses with the lane picked for it (material first, then color), plus bed leveling,
 # timelapse and auto pressure advance. Continue writes the choices near the top of the file:
 #   ; lanetag_map = 0:2,1:0          slicer tool : toolhead, both from 0
@@ -1877,7 +1877,15 @@ def is_c5_printer(model):
     return bool(re.search(r"\bCreator\s*5\b", str(model or ""), re.IGNORECASE))
 
 
-EXPORT_PRINTERS = {"u1": "Snapmaker U1", "c5": "Creator 5"}
+def is_zmod_printer(model):
+    """The printer preset's printer_model names a Zmod printer with lanes: Creator 5 (Pro) or AD5X."""
+    return is_c5_printer(model) or bool(re.search(r"\bAD5X\b", str(model or ""), re.IGNORECASE))
+
+
+EXPORT_PRINTERS = {"u1": "Snapmaker U1", "c5": "Creator 5", "ad5x": "AD5X"}
+# What a lane is on each printer, and whether the export window offers Auto PA (per head, before the print).
+EXPORT_LANE_WORDS = {"ad5x": "Slot"}
+EXPORT_AUTO_PA = ("u1", "c5")
 FLASHFORGE_PORTS = (8898, 8899)  # OrcaSlicer's Flashforge host type; Moonraker is on 7125 then
 
 
@@ -1894,16 +1902,19 @@ def export_hosts(host):
     return moonraker_candidates(host)
 
 
-def c5_target(moonraker):
-    """True when the printer is a Zmod tool changer (Creator 5: zmod_color with more than one tool)."""
+def zmod_target(moonraker):
+    """"c5" for a Zmod tool changer (Creator 5: zmod_color with more than one tool), "ad5x" for a Zmod
+    printer with one head and an IFS, else None."""
     try:
         status = moonraker.query("zmod_color").get("zmod_color") or {}
     except RuntimeError:
-        return False
+        return None
+    if not status:
+        return None
     try:
-        return int(status.get("total_tools") or 1) > 1
+        return "c5" if int(status.get("total_tools") or 1) > 1 else "ad5x"
     except (TypeError, ValueError):
-        return False
+        return None
 
 
 def on_gui_thread(ctx):
@@ -2002,18 +2013,20 @@ def export_job(moonraker, lines, title, choices, printer="u1"):
     the choices and whether the printer applies them."""
     lanes = export_lanes(moonraker)
     return {"title": title, "printer": moonraker.url, "printer_name": EXPORT_PRINTERS.get(printer, printer),
+            "lane_word": EXPORT_LANE_WORDS.get(printer, "Head"), "auto_pa": printer in EXPORT_AUTO_PA,
             "thumbnail": gcode_thumbnail(lines),
             "tools": plan_map(gcode_tools(lines), lanes), "lanes": lanes, "choices": export_choices(choices),
             "print_setup": printer_print_setup(moonraker)}
 
 
-def print_option_lines(picks, choices):
-    """The "; lanetag_*" lines. picks: {tool: lane} (lane from 1; lane n is toolhead n - 1)."""
+def print_option_lines(picks, choices, auto_pa=True):
+    """The "; lanetag_*" lines. picks: {tool: lane} (lane from 1; lane n is toolhead n - 1, or IFS slot n on
+    the AD5X). auto_pa False (AD5X: no Auto PA per head) leaves the Auto PA line out."""
     pairs = ",".join("%d:%d" % (tool, lane - 1) for tool, lane in sorted(picks.items()) if lane)
     lines = ["; lanetag_map = %s" % pairs] if pairs else []
-    return lines + ["; lanetag_bed_level = %d" % bool(choices["bed_level"]),
-                    "; lanetag_timelapse = %d" % bool(choices["timelapse"]),
-                    "; lanetag_auto_pa = %s" % choices["auto_pa"]]
+    lines += ["; lanetag_bed_level = %d" % bool(choices["bed_level"]),
+              "; lanetag_timelapse = %d" % bool(choices["timelapse"])]
+    return lines + (["; lanetag_auto_pa = %s" % choices["auto_pa"]] if auto_pa else [])
 
 
 def write_print_options(lines, option_lines):
@@ -2081,15 +2094,17 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
         picks = clean_picks(data.get("map"), {row["tool"] for row in job["tools"]})
         choices = answer["choices"]
     choices = export_choices(choices)
-    option_lines = print_option_lines(picks, choices)
+    option_lines = print_option_lines(picks, choices, job["auto_pa"])
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.writelines(fix_md5(write_print_options(lines, option_lines)))
     log_event("info", "export", host=moonraker.url, lines=option_lines)
-    text = ", ".join("T%d->head %d" % (tool, lane) for tool, lane in sorted(picks.items()))
+    word = job["lane_word"].lower()
+    text = ", ".join("T%d->%s %d" % (tool, word, lane) for tool, lane in sorted(picks.items()))
     note = "" if job["print_setup"] else " (LaneTag for Klipper on the printer does not apply them yet: update it)"
-    return True, "%s; bed leveling %s, timelapse %s, auto PA %s%s" % (
+    auto_pa = ", auto PA %s" % choices["auto_pa"] if job["auto_pa"] else ""
+    return True, "%s; bed leveling %s, timelapse %s%s%s" % (
         text or "no tool map", "on" if choices["bed_level"] else "off",
-        "on" if choices["timelapse"] else "off", choices["auto_pa"], note), answer
+        "on" if choices["timelapse"] else "off", auto_pa, note), answer
 
 
 def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=8.0):
@@ -2180,6 +2195,7 @@ color:var(--fg);font:inherit}
 footer{padding:10px 18px 16px;border-top:1px solid var(--line)}
 .opts{display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
 .opt{display:flex;gap:6px;align-items:center;cursor:pointer}.opt select{flex:none;padding:3px 6px}
+.opt[hidden]{display:none}
 #status{min-height:18px;font-size:13px;color:var(--dim);margin-bottom:10px;white-space:pre-line}
 #status.bad{color:var(--bad)}
 .off{display:flex;gap:6px;align-items:center;font-size:13px;color:var(--dim);margin-bottom:10px;cursor:pointer}
@@ -2195,7 +2211,7 @@ button:disabled{opacity:.5;cursor:default}
 <div class="opts">
 <label class="opt"><input type="checkbox" id="bed_level"> Bed leveling</label>
 <label class="opt"><input type="checkbox" id="timelapse"> Timelapse</label>
-<label class="opt">Auto PA <select id="auto_pa">
+<label class="opt" id="auto_pa_opt">Auto PA <select id="auto_pa">
 <option value="missing">Only spools with no stored PA</option>
 <option value="always">Every used head</option>
 <option value="off">Off</option></select></label>
@@ -2215,7 +2231,8 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
  if(text!==undefined)e.textContent=text;return e;}
 function sw(c){const e=el('span','sw');if(c)e.style.background=c;return e;}
 function lane(n){return job.lanes.find(l=>l.lane===n);}
-function laneText(l){return 'Head '+l.lane+' · '+(l.loaded?(l.material||'type not set')+
+function word(){return (job&&job.lane_word)||'Head';}
+function laneText(l){return word()+' '+l.lane+' · '+(l.loaded?(l.material||'type not set')+
  (l.spool_name?' · '+l.spool_name:''):'empty');}
 function fit(want,have){want=(want||'').toUpperCase().trim();have=(have||'').toUpperCase().trim();
  const base=s=>s.split(/[-+ _]/)[0];if(!have)return 2;if(!want||want===have)return 0;
@@ -2242,11 +2259,11 @@ function render(){
   s.onchange=()=>{sel[t]=s.value?Number(s.value):null;render();};
   const cur=sel[t]?lane(sel[t]):null;pick.append(sw(cur&&cur.color),s);
   const note=el('div','note'),w=[];
-  if(!cur){note.textContent='Pick a head with filament';note.className='note bad';ok=false;}
+  if(!cur){note.textContent='Pick a '+word().toLowerCase()+' with filament';note.className='note bad';ok=false;}
   else{const k=fit(f.type,cur.material);
    if(k===3)w.push('Material differs: '+(f.type||'?')+' → '+cur.material);
-   else if(k===1)w.push('Same family: '+cur.material);else if(k===2)w.push('Head material not set');
-   if(count[sel[t]]>1)w.push('Shared head: '+count[sel[t]]+' tools print from it');
+   else if(k===1)w.push('Same family: '+cur.material);else if(k===2)w.push(word()+' material not set');
+   if(count[sel[t]]>1)w.push('Shared '+word().toLowerCase()+': '+count[sel[t]]+' tools print from it');
    note.textContent=w.join(' · ');}
   row.append(tool,pick,note);rows.append(row);}
  ['bed_level','timelapse','auto_pa','off'].forEach(id=>$(id).disabled=busy);
@@ -2254,7 +2271,8 @@ function render(){
  if(!busy){$('status').className=job.print_setup?'':'bad';
   $('status').textContent=!job.print_setup?
    'LaneTag for Klipper on this printer does not apply these choices yet: update it.':
-   ok?'Check the heads, then Continue.':'Pick a head for every tool first.';}
+   ok?'Check the '+word().toLowerCase()+'s, then Continue.':'Pick a '+word().toLowerCase()+' for every tool first.';}
+ $('auto_pa_opt').hidden=job.auto_pa===false;
 }
 window.orca.onMessage(m=>{
  if(m.kind==='job'){job=m.job;sel={};for(const f of job.tools)sel[String(f.tool)]=f.lane;
@@ -2534,8 +2552,8 @@ so the print uses that spool's settings. Do it before slicing.</p>
   <button id="mapApply" disabled>Apply presets, keep colors</button></div>
 <table id="mapTable" hidden><thead><tr><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
 <div class="status" id="plateMapStatus"></div>
-<p class="note">Export window (Snapmaker U1, Creator 5): at export, pick the head for each tool, bed leveling, timelapse and
-auto PA. LaneTag for Klipper on the printer applies them when the print starts.</p>
+<p class="note">Export window (Snapmaker U1; Creator 5 and AD5X with Zmod): at export, pick the head (AD5X: IFS slot) for
+each tool, bed leveling, timelapse and auto PA (not on the AD5X). LaneTag for Klipper on the printer applies them when the print starts.</p>
 <div class="row"><label>Export window <select id="exportWindow">
   <option value="show">Show it at every export</option>
   <option value="auto">Don't show it: automatic heads, last choices</option>
@@ -4909,12 +4927,13 @@ if orca is not None:
             super()._post(reply)
 
     def run_export(ctx, printer):
-        """The export step for printer ("u1" or "c5"): the export window, then "; lanetag_*" lines."""
+        """The export step for printer ("u1" or "zmod": Creator 5 or AD5X): the export window, then
+        "; lanetag_*" lines."""
         if ctx.step != orca.slicing.Step.psGCodePostProcess or not ctx.gcode_path:
             return orca.ExecutionResult.success()
         try:
             settings = load_settings()
-            matches = is_u1_printer if printer == "u1" else is_c5_printer
+            matches = is_u1_printer if printer == "u1" else is_zmod_printer
             if settings[EXPORT_KEY] == "off" or not matches(ctx.config_value("printer_model")):
                 return orca.ExecutionResult.success()
             host = (ctx.config_value("print_host") or "").strip()
@@ -4924,8 +4943,11 @@ if orca is not None:
                 moonraker = Moonraker.find(export_hosts(host))
             except RuntimeError as error:
                 return orca.ExecutionResult.success("LaneTag: printer not reached (%s), file unchanged" % error)
-            reached = map_target(moonraker) == "u1" if printer == "u1" else c5_target(moonraker)
-            if not reached:
+            if printer == "u1":
+                printer = "u1" if map_target(moonraker) == "u1" else None
+            else:
+                printer = zmod_target(moonraker)
+            if not printer:
                 return orca.ExecutionResult.success()
             review = None
             ui = getattr(getattr(orca, "host", None), "ui", None)
@@ -4963,14 +4985,14 @@ if orca is not None:
         def execute(self, ctx):
             return run_export(ctx, "u1")
 
-    class C5Export(orca.slicing.SlicingPipelineCapabilityBase):
-        """Export step for the Flashforge Creator 5 (Zmod), Moonraker or Flashforge host type."""
+    class ZmodExport(orca.slicing.SlicingPipelineCapabilityBase):
+        """Export step for Zmod printers (Flashforge Creator 5, AD5X), Moonraker or Flashforge host type."""
 
         def get_name(self):
-            return "LaneTag C5 export"
+            return "LaneTag Zmod export"
 
         def execute(self, ctx):
-            return run_export(ctx, "c5")
+            return run_export(ctx, "zmod")
 
     @orca.plugin
     class LaneTagOrcaSyncPlugin(orca.base):
@@ -4982,4 +5004,4 @@ if orca is not None:
             orca.register_capability(LaneTagTab)
             orca.register_capability(SpoolmanTab)
             orca.register_capability(U1Export)
-            orca.register_capability(C5Export)
+            orca.register_capability(ZmodExport)

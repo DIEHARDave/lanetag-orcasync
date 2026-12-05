@@ -958,16 +958,31 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(osp.export_hosts("10.0.1.107:7125"), ["http://10.0.1.107:7125"])
         self.assertEqual(osp.export_hosts("10.0.1.107"), ["http://10.0.1.107", "http://10.0.1.107:7125"])
 
-    def test_c5_target(self):
+    def test_zmod_target(self):
         class Zmod:
             def __init__(self, tools):
                 self.tools = tools
 
             def query(self, *objects):
                 return {"zmod_color": {"total_tools": self.tools}}
-        self.assertTrue(osp.c5_target(Zmod(4)))
-        self.assertFalse(osp.c5_target(Zmod(1)))
-        self.assertFalse(osp.c5_target(U1Moonraker()))
+        self.assertEqual(osp.zmod_target(Zmod(4)), "c5")
+        self.assertEqual(osp.zmod_target(Zmod(1)), "ad5x")
+        self.assertIsNone(osp.zmod_target(U1Moonraker()))
+
+    def test_zmod_printer(self):
+        self.assertTrue(osp.is_zmod_printer("Flashforge Creator 5 Pro"))
+        self.assertTrue(osp.is_zmod_printer("Flashforge AD5X"))
+        self.assertFalse(osp.is_zmod_printer("Flashforge Adventurer 5M"))
+        self.assertFalse(osp.is_zmod_printer("Snapmaker U1"))
+
+    def test_ad5x_slots_without_auto_pa(self):
+        ok, text, _ = osp.export_print_options(self.path, ExportMoonraker(), None, printer="ad5x")
+        self.assertTrue(ok)
+        body = self.read()
+        self.assertIn("; lanetag_map = 0:1,1:0\n", body)
+        self.assertNotIn("lanetag_auto_pa", body)
+        self.assertIn("T0->slot 2", text)
+        self.assertNotIn("auto PA", text)
 
     def test_window_never_shown_writes_automatic_picks(self):
         ok, text, answer = osp.export_print_options(
