@@ -518,8 +518,27 @@ class PrinterPaTest(unittest.TestCase):
         mr = FakePaMoonraker({"key": "c5", "name": "Creator 5", "record": True})
         snap = {"pa_saved_key": "", "pa_apply": True}
         link = osp.resolve_pa(mr, snap)
-        self.assertEqual(link, {"key": "c5", "name": "Creator 5", "record": True})
+        self.assertEqual(link, {"key": "c5", "name": "Creator 5", "record": True, "fields": {}, "nozzles": {}})
         self.assertEqual((snap["pa_key"], snap["pa_field"], snap["pa_source"]), ("c5", "pa_c5", "printer"))
+
+    def test_nozzle_fields(self):
+        # The printer's own field per head wins; the preset's nozzle names the fallback field.
+        mr = FakePaMoonraker({"key": "u1", "name": "Snapmaker U1", "record": True,
+                              "fields": {"0": "pa_u1_04", "1": "pa_u1_06_hf", "2": "pa_other"},
+                              "nozzles": {"0": "0.4", "1": "0.6 HF"}})
+        snap = {"pa_saved_key": "", "pa_apply": True, "nozzle": "04"}
+        link = osp.resolve_pa(mr, snap)
+        self.assertEqual(link["fields"], {0: "pa_u1_04", 1: "pa_u1_06_hf"})
+        self.assertEqual(snap["pa_field"], "pa_u1_04")
+        self.assertEqual(osp.head_pa_field(snap, 1, snap["pa_field"]), "pa_u1_06_hf")
+        self.assertEqual(osp.head_pa_field(snap, 3, snap["pa_field"]), "pa_u1_04")
+        self.assertEqual(osp.preset_nozzle("0.4,0.4", "Standard"), "04")
+        self.assertEqual(osp.preset_nozzle('"0.6"', "High Flow"), "06_hf")
+        self.assertEqual(osp.preset_nozzle("", ""), "")
+        self.assertEqual(osp.split_pa_key("u1_06_hf"), ("u1", "06_hf"))
+        self.assertEqual(osp.split_pa_key("c5"), ("c5", ""))
+        self.assertEqual(osp.nozzle_label("025"), "0.25")
+        self.assertEqual(osp.pa_field("c5", "06_hf"), "pa_c5_06_hf")
 
     def test_saved_key_wins_without_asking(self):
         mr = FakePaMoonraker({"key": "u1", "name": "Snapmaker U1"})
@@ -538,8 +557,16 @@ class PrinterPaTest(unittest.TestCase):
         mr = FakePaMoonraker(None, fields=[{"key": "pa_c5", "name": "PA: Creator 5"}, {"key": "card_uids"},
                                            {"key": "pa_u1", "name": "PA: Snapmaker U1"}],
                              filaments=[{"extra": {"pa_c5": "0.035", "pa_u1": "0.03"}}, {"extra": {"pa_c5": "\"\""}}])
-        self.assertEqual(osp.pa_fields(mr), [{"key": "c5", "name": "PA: Creator 5", "count": 1},
-                                             {"key": "u1", "name": "PA: Snapmaker U1", "count": 1}])
+        self.assertEqual(osp.pa_fields(mr), [{"key": "c5", "name": "PA: Creator 5", "count": 1, "nozzles": ["any"]},
+                                             {"key": "u1", "name": "PA: Snapmaker U1", "count": 1, "nozzles": ["any"]}])
+
+    def test_fields_grouped_by_printer(self):
+        mr = FakePaMoonraker(None, fields=[{"key": "pa_u1_04", "name": "PA: Snapmaker U1 0.4"},
+                                           {"key": "pa_u1_06_hf", "name": "PA: Snapmaker U1 0.6 HF"}],
+                             filaments=[{"extra": {"pa_u1_04": "0.03", "pa_u1_06_hf": "0.02"}},
+                                        {"extra": {"pa_u1_04": "0.031"}}])
+        self.assertEqual(osp.pa_fields(mr), [{"key": "u1", "name": "PA: Snapmaker U1", "count": 3,
+                                              "nozzles": ["0.4", "0.6 HF"]}])
 
     def test_link_reply(self):
         mr = FakePaMoonraker({"key": "u1", "name": "Snapmaker U1"}, fields=[])

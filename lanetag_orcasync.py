@@ -864,12 +864,54 @@ PA_KEYS = "pa_keys"  # settings: {print_host: printer key}
 PA_APPLY_KEY = "apply_printer_pa"
 
 
+# Values are kept per nozzle too (LaneTag for Klipper 0.9): pa_<key>_<nozzle>, e.g. pa_c5_04, pa_u1_06_hf.
+PA_NOZZLE_RE = re.compile(r"^(.+?)_(\d{2,3})(_hf)?$")
+
+
 def valid_pa_key(key):
     return bool(PA_KEY_RE.match(key or ""))
 
 
-def pa_field(key):
-    return PA_FIELD_PREFIX + key
+def nozzle_suffix(diameter, high_flow=False):
+    """(0.4, False) -> '04', (0.25, False) -> '025', (0.6, True) -> '06_hf', as LaneTag for Klipper names them."""
+    return ("%g" % round(float(diameter), 2)).replace(".", "") + ("_hf" if high_flow else "")
+
+
+def nozzle_label(suffix):
+    """'06_hf' -> '0.6 HF'."""
+    digits, _, kind = (suffix or "").partition("_")
+    if not digits:
+        return ""
+    text = "0." + digits[1:] if digits.startswith("0") else digits
+    return text + (" HF" if kind == "hf" else "")
+
+
+def split_pa_key(key):
+    """'c5_04' -> ('c5', '04'), 'u1_06_hf' -> ('u1', '06_hf'), 'c5' -> ('c5', '')."""
+    match = PA_NOZZLE_RE.match(key or "")
+    return (match.group(1), match.group(2) + (match.group(3) or "")) if match else (key, "")
+
+
+def pa_field(key, nozzle=""):
+    """The Spoolman field of a printer key for a nozzle suffix ('' = the old per-printer field)."""
+    return PA_FIELD_PREFIX + key + ("_" + nozzle if nozzle else "")
+
+
+def preset_nozzle(diameter, volume_type=""):
+    """The nozzle suffix of the printer preset's nozzle_diameter ('0.4' or '0.4,0.4') and
+    nozzle_volume_type ('High Flow'); '' when unknown."""
+    try:
+        value = float(str(diameter or "").replace(";", ",").split(",")[0].strip().strip('"'))
+    except ValueError:
+        return ""
+    if not 0.05 < value < 3:
+        return ""
+    return nozzle_suffix(value, "high" in str(volume_type or "").lower())
+
+
+def head_pa_field(snap, head, field):
+    """The field of one head: what the printer reports for it (pa_head_fields), else field."""
+    return (snap.get("pa_head_fields") or {}).get(head) or field
 
 
 def head_pa_values(variables):
@@ -931,11 +973,11 @@ def plan_printer_pa(heads, lane_spools, spools, field):
     return rows
 
 
-def write_printer_pa(moonraker, key, items):
-    """Write {"filament_id", "value"} items into pa_<key>, creating the Spoolman field when missing.
+def write_printer_pa(moonraker, key, items, nozzle=""):
+    """Write {"filament_id", "value"} items into pa_<key>_<nozzle>, creating the Spoolman field when missing.
     Returns how many filaments were written."""
-    field = pa_field(key)
-    ensure_pa_field(moonraker, key, key)
+    field = pa_field(key, nozzle)
+    ensure_pa_field(moonraker, key, key, nozzle)
     values = {}
     for item in items:
         fil_id, value = item.get("filament_id"), item.get("value")
@@ -947,17 +989,18 @@ def write_printer_pa(moonraker, key, items):
     return len(values)
 
 
-def ensure_pa_field(moonraker, key, name):
-    """Create the Spoolman field pa_<key> ("PA: <name>") when missing; returns 1 when it did."""
-    field = pa_field(key)
+def ensure_pa_field(moonraker, key, name, nozzle=""):
+    """Create the Spoolman field pa_<key>_<nozzle> ("PA: <name> 0.4") when missing; returns 1 when it did."""
+    field = pa_field(key, nozzle)
     if any(f.get("key") == field for f in moonraker.spoolman("/v1/field/filament") or []):
         return 0
+    label = " ".join(p for p in ("PA: %s" % name, nozzle_label(nozzle)) if p)
     moonraker.spoolman("/v1/field/filament/" + field, "POST",
-                       {"name": "PA: %s" % name, "field_type": "float", "order": 200})
+                       {"name": label, "field_type": "float", "order": 200})
     return 1
 
 
-def read_printer_pa(moonraker, key):
+def read_printer_pa(moonraker, key, nozzle=""):
     status = moonraker.query("save_variables")
     variables = ((status.get("save_variables") or {}).get("variables")) or {}
     heads = head_pa_values(variables)
@@ -968,7 +1011,7 @@ def read_printer_pa(moonraker, key):
         for wanted in (spool_id,) + tuple(lane_spools.values()):
             if wanted is not None and wanted not in spools:
                 spools[wanted] = moonraker.spoolman("/v1/spool/%d" % wanted, missing_ok=True)
-    return plan_printer_pa(heads, lane_spools, spools, pa_field(key))
+    return plan_printer_pa(heads, lane_spools, spools, pa_field(key, nozzle))
 
 
 def printer_pa_link(moonraker):
@@ -982,7 +1025,12 @@ def printer_pa_link(moonraker):
     key = str(pa.get("key") or "")
     if not valid_pa_key(key):
         return None
-    return {"key": key, "name": str(pa.get("name") or key), "record": bool(pa.get("record"))}
+    fields = {}
+    for head, field in (pa.get("fields") or {}).items():
+        if str(head).isdigit() and str(field).startswith(PA_FIELD_PREFIX + key):
+            fields[int(head)] = str(field)
+    return {"key": key, "name": str(pa.get("name") or key), "record": bool(pa.get("record")), "fields": fields,
+            "nozzles": {int(h): str(n) for h, n in (pa.get("nozzles") or {}).items() if str(h).isdigit()}}
 
 
 def resolve_pa(moonraker, snap):
@@ -994,23 +1042,33 @@ def resolve_pa(moonraker, snap):
     key = saved or (link["key"] if link else "")
     snap["pa_key"] = key
     snap["pa_source"] = "saved" if saved else "printer" if link else ""
-    snap["pa_field"] = pa_field(key) if key and snap.get("pa_apply") else ""
+    snap["pa_field"] = pa_field(key, snap.get("nozzle") or "") if key and snap.get("pa_apply") else ""
+    # The printer knows each head's nozzle: its own field per head wins over the preset's nozzle.
+    snap["pa_head_fields"] = dict(link["fields"]) if link and snap.get("pa_apply") else {}
     return link
 
 
 def pa_fields(moonraker):
-    """The pa_<key> fields in Spoolman, each with its name and how many filaments have a value."""
+    """The printer keys of the pa_<key>[_<nozzle>] fields in Spoolman, each with its name, its nozzles and
+    how many filaments have a value (all nozzles)."""
     fields = [f for f in moonraker.spoolman("/v1/field/filament") or []
               if str(f.get("key") or "").startswith(PA_FIELD_PREFIX)
               and valid_pa_key(str(f["key"])[len(PA_FIELD_PREFIX):])]
     filaments = moonraker.spoolman("/v1/filament") or [] if fields else []
-    rows = []
+    by_key = {}
     for field in sorted(fields, key=lambda f: f["key"]):
+        key, nozzle = split_pa_key(field["key"][len(PA_FIELD_PREFIX):])
         count = sum(setting_from_spoolman("float", (fil.get("extra") or {}).get(field["key"])) is not None
                     for fil in filaments)
-        rows.append({"key": field["key"][len(PA_FIELD_PREFIX):], "name": field.get("name") or field["key"],
-                     "count": count})
-    return rows
+        row = by_key.setdefault(key, {"key": key, "name": "", "count": 0, "nozzles": []})
+        name = str(field.get("name") or field["key"])
+        label = nozzle_label(nozzle)
+        if label and name.endswith(" " + label):
+            name = name[:-len(label) - 1]
+        row["name"] = row["name"] or name
+        row["count"] += count
+        row["nozzles"].append(label or "any")
+    return [by_key[k] for k in sorted(by_key)]
 
 
 def pa_link_reply(moonraker, snap):
@@ -1336,8 +1394,13 @@ def physical_slots(slots, mixed):
 def printer_info(bundle):
     """The selected printer preset's label and host (print_host). UI thread."""
     printer = bundle.printers.edited_preset()
-    return {"printer": printer.label(True) if printer else "",
-            "print_host": _first(printer.config_value("print_host")) if printer else ""}
+    if not printer:
+        return {"printer": "", "print_host": "", "nozzle": ""}
+    return {"printer": printer.label(True),
+            "print_host": _first(printer.config_value("print_host")),
+            # pressure advance is kept per nozzle: the preset's first nozzle (pa_<key>_<nozzle>)
+            "nozzle": preset_nozzle(printer.config_value("nozzle_diameter"),
+                                    _first(printer.config_value("nozzle_volume_type")))}
 
 
 def _first(value):
@@ -1527,7 +1590,8 @@ def sync_slots(moonraker, snap, keep=None, only=None):
                 row["status"] = "Orca has only %d filament slots; run Orca's sync first" % len(slots)
             continue
         try:
-            sync_slot(row, slot, slots, cand, how, fil, lane_color, slot_pa_changes(fil, field), keep)
+            sync_slot(row, slot, slots, cand, how, fil, lane_color,
+                      slot_pa_changes(fil, head_pa_field(snap, lane_slot - 1, field) if field else ""), keep)
         except Exception as error:  # OrcaSlicer refused this slot; the others still sync
             row["status"] = "OrcaSlicer refused: %s" % error
             if "ambiguous" in str(error):
@@ -1737,7 +1801,8 @@ def apply_map_presets(moonraker, snap, picks):
         if found["cand"] is None:
             row["status"] = found["status"] + ": preset kept"
             continue
-        cand, pa = found["cand"], slot_pa_changes(found["filament"], field)
+        cand = found["cand"]
+        pa = slot_pa_changes(found["filament"], head_pa_field(snap, lane_number - 1, field) if field else "")
         pa_note = ", PA %s" % pa["pressure_advance"] if pa else ""
         try:
             if snap["slots"][slot - 1] == cand["name"]:
@@ -1860,7 +1925,7 @@ def sync_scan(moonraker, snap, direction):
         if "pa_saved_key" in snap and "pa_name" not in snap:
             link = resolve_pa(moonraker, snap)
             snap["pa_name"] = link["name"] if link else snap["pa_key"]
-        field = pa_field(snap["pa_key"]) if snap.get("pa_key") else None
+        field = pa_field(snap["pa_key"], snap.get("nozzle") or "") if snap.get("pa_key") else None
         return plan_push(filaments, snap["candidates"], own_settings_by_preset(snap), field)
     return plan_pull(filaments, snap["candidates"], snap["effective"])
 
@@ -1874,9 +1939,10 @@ def sync_apply(moonraker, snap, direction, only=None):
         rows = [r for r in rows if (r["id"] if direction == "push" else r["preset_name"]) in keep]
     if direction == "push":
         created = ensure_setting_fields(moonraker) if rows else 0
-        field = pa_field(snap["pa_key"]) if snap.get("pa_key") else None
+        field = pa_field(snap["pa_key"], snap.get("nozzle") or "") if snap.get("pa_key") else None
         if field and any(field in (r["extra"] or {}) for r in rows):
-            created += ensure_pa_field(moonraker, snap["pa_key"], snap.get("pa_name") or snap["pa_key"])
+            created += ensure_pa_field(moonraker, snap["pa_key"], snap.get("pa_name") or snap["pa_key"],
+                                       snap.get("nozzle") or "")
         written = 0
         for row in rows:
             if not row["changes"]:
@@ -2193,13 +2259,16 @@ function renderPaKey() {
   if (paSaved && !fields.some(f => f.key === paSaved)) fields.push({key: paSaved, name: 'new', count: 0});
   if (own && !fields.some(f => f.key === own.key)) fields.push({key: own.key, name: 'PA: ' + own.name, count: 0});
   $('paKey').innerHTML = '<option value="">' + esc(own ? 'Auto: ' + own.name + ' (pa_' + own.key + ')' : 'Auto (from the printer)') +
-    '</option>' + fields.map(f => '<option value="' + esc(f.key) + '">' + esc(f.name) + ' — pa_' + esc(f.key) + ' (' + f.count +
-    ' filament' + (f.count === 1 ? '' : 's') + ')</option>').join('') + '<option value="__new">New key…</option>';
+    '</option>' + fields.map(f => '<option value="' + esc(f.key) + '">' + esc(f.name) + ' — pa_' + esc(f.key) +
+    (f.nozzles && f.nozzles.length ? ' (' + esc(f.nozzles.join(', ')) + ')' : '') + ', ' + f.count +
+    ' value' + (f.count === 1 ? '' : 's') + '</option>').join('') + '<option value="__new">New key…</option>';
   if (document.activeElement !== $('paKey')) $('paKey').value = paSaved;
   $('paNewKey').hidden = true;
   let text = '';
-  if (paSaved) text = '→ Spoolman field pa_' + paSaved + ' (picked here)';
-  else if (own) text = '→ Spoolman field pa_' + own.key + ', reported by the printer' +
+  const ownFields = own && own.fields ? [...new Set(Object.values(own.fields))] : [];
+  if (paSaved) text = '→ Spoolman field pa_' + paSaved + '_<nozzle of the printer preset> (picked here)';
+  else if (own) text = '→ Spoolman field' + (ownFields.length > 1 ? 's ' : ' ') +
+    (ownFields.length ? ownFields.join(', ') : 'pa_' + own.key) + ', reported by the printer (per head nozzle)' +
     (own.record ? '' : '. The printer does not record its results: set pa_record: True in [ff_nfc]');
   else if (paLink) text = 'Not linked: the printer reports no key (LaneTag for Klipper 0.9 or later does). Pick a field.';
   $('paField').textContent = text;
@@ -3796,7 +3865,7 @@ def with_pa(snap, settings):
     snap["pa_saved_key"] = printer_pa_key(settings, snap)
     snap["pa_apply"] = bool(settings[PA_APPLY_KEY])
     snap["pa_key"] = snap["pa_saved_key"]
-    snap["pa_field"] = pa_field(snap["pa_key"]) if snap["pa_key"] and snap["pa_apply"] else ""
+    snap["pa_field"] = pa_field(snap["pa_key"], snap.get("nozzle") or "") if snap["pa_key"] and snap["pa_apply"] else ""
     return snap
 
 
@@ -3945,17 +4014,17 @@ def run_command(worker, command, message, snap):
                 return {"pa_rows": [], "message": "Not linked: this printer reports no pressure advance key. "
                                                   "Pick a Spoolman field above."}
         if command == "pa_read":
-            rows = read_printer_pa(moonraker, snap["pa_key"])
+            rows = read_printer_pa(moonraker, snap["pa_key"], snap.get("nozzle") or "")
             if not rows:
                 return {"pa_rows": [], "message": "The printer has no measured values (pa_t0 … in save_variables). "
                                                   "Print once with its auto pressure advance on."}
             todo = len({r["filament_id"] for r in rows if r.get("changes")})
             return {"pa_rows": rows, "message": "%d head(s) measured; %d filament(s) to update in %s." % (
-                len(rows), todo, pa_field(snap["pa_key"]))}
+                len(rows), todo, pa_field(snap["pa_key"], snap.get("nozzle") or ""))}
         if command == "pa_write":
-            written = write_printer_pa(moonraker, snap["pa_key"], message.get("items") or [])
-            rows = read_printer_pa(moonraker, snap["pa_key"])
-            return {"pa_rows": rows, "message": "Wrote %s on %d filament(s)." % (pa_field(snap["pa_key"]), written)}
+            written = write_printer_pa(moonraker, snap["pa_key"], message.get("items") or [], snap.get("nozzle") or "")
+            rows = read_printer_pa(moonraker, snap["pa_key"], snap.get("nozzle") or "")
+            return {"pa_rows": rows, "message": "Wrote %s on %d filament(s)." % (pa_field(snap["pa_key"], snap.get("nozzle") or ""), written)}
     except RuntimeError:
         worker.moonraker = None  # the host may have gone down or changed: look again next time
         raise
@@ -4246,6 +4315,7 @@ if orca is not None:
                         key = str(message.get("value") or "").strip().casefold()
                         if key.startswith(PA_FIELD_PREFIX) and valid_pa_key(key[len(PA_FIELD_PREFIX):]):
                             key = key[len(PA_FIELD_PREFIX):]  # "pa_c5" typed for "c5"
+                        key = split_pa_key(key)[0]  # "c5_04" typed: the nozzle part is the printer's
                         if not info.get("print_host"):
                             message_text = "The printer preset has no host to save a key for."
                         elif not key:
