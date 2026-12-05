@@ -13,7 +13,7 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 
 - **Direct Sync:** the simplest sync, like an AMS Sync button. For each lane the printer reports, it selects *your* filament preset for that slot. It uses the spool loaded in the lane, not just its material, so a spool of Sunlu HS PLA+ 2.0 gets your tuned "Sunlu HS PLA+ 2.0" preset instead of Generic PLA.
 - **Create missing presets:** for Spoolman filaments OrcaSlicer has no preset for, it creates template presets you can tune. Each one is named "LT-" plus the vendor and product line, for example "LT-Jayo PLA", inherits the closest built-in preset, and takes its temperatures and density from Spoolman.
-- **Export windows:** at export, pick the lane or head for each tool, bed leveling and timelapse, for the Snapmaker U1, the Flashforge Creator 5 and AD5X on Zmod, and the AD5X on Kiln OS. **The U1 and Zmod windows need [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer**, which applies the choices when the print starts. The Kiln window needs nothing on the printer.
+- **Export windows:** at export, pick the lane or head for each tool, bed leveling and timelapse, for the Snapmaker U1, the Flashforge Creator 5 and AD5X on Zmod, the AD5X on Kiln OS, and any other Klipper printer (FLSUN T1, Voron, …). **The U1 and Zmod windows need [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer**, which applies the choices when the print starts. The Kiln and Klipper windows need nothing on the printer.
 - **Filament ids for Spoolman:** writes each Spoolman filament's `orca_filament_id`, so the printer's `lane_data` carries a `filament_id` that OrcaSlicer's own sync understands.
 
 ## Requirements
@@ -105,9 +105,9 @@ The **Left** column of the Direct Sync table shows each spool's remaining weight
 
 Syncs presets but keeps the plate's colors. A plate that is already painted keeps its colors: untick both Direct Sync boxes, so nothing changes the slots. **Find lanes** in the **LaneTag** tab picks a lane for each slot, material first, then the closest color, and changes nothing. Change a pick in the table if you want another lane. **Apply presets, keep colors** then gives each slot the preset of the spool in its lane, and that printer's pressure advance, and puts the plate's color back. A printer whose LaneTag for Klipper has `pa_override` on applies the Spoolman pressure advance itself at print time; then the slots get no pressure advance edit, because OrcaSlicer keeps only one unsaved filament edit and would ask to transfer or discard it at the next slot. Do it before slicing. At export, the printer's export window (Zmod Preprocess, Kiln IFS Tool Map, or the LaneTag export windows below) sends each tool to its lane.
 
-## Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS)
+## Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS; any Klipper printer)
 
-Turn it on once per print (process) preset you use on the printer: OrcaSlicer runs an export step only when the process preset's **Plugins** list has it. Add **LaneTag U1 export** for the Snapmaker U1, **LaneTag Zmod export** for the Flashforge Creator 5 or AD5X with Zmod, or **LaneTag Kiln export** for the AD5X with Kiln OS (see [Kiln OS](#kiln-os-ad5x) below), the same way as Kiln IFS Tool Map, and save the preset (a system preset becomes a user preset).
+Turn it on once per print (process) preset you use on the printer: OrcaSlicer runs an export step only when the process preset's **Plugins** list has it. Add **LaneTag U1 export** for the Snapmaker U1, **LaneTag Zmod export** for the Flashforge Creator 5 or AD5X with Zmod, **LaneTag Kiln export** for the AD5X with Kiln OS (see [Kiln OS](#kiln-os-ad5x) below), or **LaneTag Klipper export** for any other Klipper printer (see [Any other Klipper printer](#any-other-klipper-printer) below), the same way as Kiln IFS Tool Map, and save the preset (a system preset becomes a user preset).
 
 Then, when you export or send G-code for that printer (printer model "U1", "Creator 5" or "AD5X"), a window opens:
 
@@ -178,6 +178,16 @@ Without this plugin, both host types still print: LaneTag for Klipper's `pa_auto
 - **Timelapse**: `TIMELAPSE_TAKE_FRAME` after each layer change. The window warns when timelapse is off in Moonraker. It hides the option on a printer without the timelapse plugin.
 
 Without AFC, tools T4 and up are moved onto free tools T0–T3, as Kiln IFS Tool Map does. The step finds Kiln by its Klipper objects (`ifs_materials`, no Zmod `zmod_color`), so a Zmod AD5X preset is left alone. Exporting the file again replaces the block, also one Kiln IFS Tool Map wrote. **Skip** writes the print options only, without the map. Spoolman names the spools in each lane.
+
+### Any other Klipper printer
+
+**LaneTag Klipper export** is for Klipper printers the other steps don't cover: the FLSUN T1, a Voron, a RatRig and so on. It runs for any printer model, and leaves a printer alone when it runs Zmod, Kiln OS or the U1's firmware, which have their own steps. Like the Kiln step, it writes plain Klipper commands into the file, so the printer needs nothing extra:
+
+- **AFC lanes** (AFC-Klipper-Add-On, FLSUN_AFC): the window picks a lane for each tool and the file gets `SET_MAP LANE=<lane> MAP=T<tool>` (`AFC_ADD_MAPPING` for a tool AFC doesn't have yet, which needs AFC's multiple tool mapping).
+- **One toolhead:** the window shows the spool on the printer: lane 1 of `lane_data` (for example from a LaneTag reader scan), else Moonraker's active spool. Every tool prints from it, so nothing is mapped, but `on_mismatch` still stops the export when the file wants another material or a far color. When the printer knows no spool at all, the check is skipped.
+- **Timelapse:** `TIMELAPSE_TAKE_FRAME` after each layer change, when the printer has moonraker-timelapse.
+
+There is no bed leveling option, because every printer's start macro takes its own parameters.
 
 ## Diagnostics
 

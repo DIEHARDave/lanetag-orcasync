@@ -8,14 +8,14 @@ Your own filament presets in OrcaSlicer's slots, from the Spoolman spools loaded
 - **LaneTag tab.** Sync the slots by hand, create presets you can tune for Spoolman filaments OrcaSlicer has none for, and write OrcaSlicer filament ids to Spoolman so the printer's lane data names the right filament.
 - **Filament settings ↔ Spoolman.** Temperatures (every plate type, first layer, range, chamber), flow ratio, max volumetric speed, pressure advance, shrinkage and cooling, stored on each Spoolman filament. Sync by hand in either direction, or automatically: to Spoolman when you save a preset, or from Spoolman when OrcaSlicer starts. Only what your preset changes is stored, and an empty Spoolman field never changes a preset.
 - **Spoolman tab.** Spoolman's own web interface inside OrcaSlicer.
-- **Export windows.** At export, pick the lane or head for each tool, bed leveling and timelapse: Snapmaker U1, Flashforge Creator 5 and AD5X on Z-Mod, AD5X on Kiln OS. Add the step to the print preset's Plugins list.
+- **Export windows.** At export, pick the lane or head for each tool, bed leveling and timelapse: Snapmaker U1, Flashforge Creator 5 and AD5X on Z-Mod, AD5X on Kiln OS, and any other Klipper printer (AFC lanes, or a check that the loaded spool fits the file). Add the step to the print preset's Plugins list.
 
 ### Requirements
 
 - A Moonraker printer whose `lane_data` has a Spoolman `spool_id` per lane: AFC, Happy Hare, LaneTag Station Wi-Fi, LaneTag for Klipper (lanetag-klipper), Z-Mod's AFC, HelixScreen and others.
 - A `[spoolman]` section in that printer's `moonraker.conf`. The plugin reaches Spoolman through Moonraker. Or set a Spoolman server on the LaneTag tab: it overrides the `[spoolman]` entry of every printer, and the plugin then talks to that Spoolman directly.
 - The printer's address in the printer preset's connection settings: the plugin follows the printer you select.
-- **For the U1 and Z-Mod export windows and the pressure advance Auto link: LaneTag for Klipper 0.9 or later on the printer** (https://github.com/DIEHARDave/lanetag-klipper). It applies the export choices when the print starts. Without it the printer ignores them. The Kiln OS export window needs nothing on the printer.
+- **For the U1 and Z-Mod export windows and the pressure advance Auto link: LaneTag for Klipper 0.9 or later on the printer** (https://github.com/DIEHARDave/lanetag-klipper). It applies the export choices when the print starts. Without it the printer ignores them. The Kiln OS and Klipper export windows need nothing on the printer.
 
 Source, documentation and issues: https://github.com/DIEHARDave/lanetag-orcasync
 

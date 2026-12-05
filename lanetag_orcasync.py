@@ -2284,7 +2284,8 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
 
 KILN_TOOLS = (0, 1, 2, 3)
 KILN_MARK = "; lanetag-kiln"
-KILN_MARKS = (KILN_MARK, "; kiln-orca")  # an earlier Kiln IFS Tool Map block is replaced too
+KLIPPER_MARK = "; lanetag-klipper"  # LaneTag Klipper export (AFC lanes on any other Klipper printer)
+KILN_MARKS = (KILN_MARK, KLIPPER_MARK, "; kiln-orca")  # an earlier Kiln IFS Tool Map block is replaced too
 KILN_START_LINE = re.compile(r"^\s*PRINT_START\b", re.IGNORECASE)
 KILN_FRAME_LINE = re.compile(r"^\s*TIMELAPSE_TAKE_FRAME\b", re.IGNORECASE)
 
@@ -2424,9 +2425,11 @@ def kiln_spool(moonraker, spool_id):
             normalize_color(fil.get("color_hex")))
 
 
-def kiln_printer(moonraker, objects):
+def kiln_printer(moonraker, objects, platform="kiln"):
     """What the Kiln printer holds: {"afc", "lanes" (window lanes, numbered from 1), "names" (number -> AFC
-    lane name), "ifs" (AFC lane name -> IFS slot), "maps" (AFC lane name -> [T<n>]), "multi", "extras"}."""
+    lane name), "ifs" (AFC lane name -> IFS slot), "maps" (AFC lane name -> [T<n>]), "multi", "extras"}.
+    platform "klipper" (any other Klipper printer): AFC lanes, else its one toolhead's spool (lane_data
+    lane 1, else Moonraker's active spool)."""
     info = {"afc": False, "lanes": [], "names": {}, "ifs": {}, "maps": {}, "multi": False}
     spools = {}
     if "AFC" in objects:
@@ -2454,7 +2457,9 @@ def kiln_printer(moonraker, objects):
                                       "loaded": bool(ln.get("load") or ln.get("tool_loaded")),
                                       "spool": spool if isinstance(spool, int) and spool > 0 else None,
                                       "spool_name": ""})
-    if not info["afc"]:
+    if not info["afc"] and platform == "klipper":
+        info["lanes"].append(klipper_head_lane(moonraker))
+    elif not info["afc"]:
         status = moonraker.query("ifs_materials", "ifs")
         slots = (status.get("ifs_materials") or {}).get("slots") or {}
         ifs = status.get("ifs") or {}
@@ -2483,6 +2488,40 @@ def kiln_printer(moonraker, objects):
     return info
 
 
+def klipper_head_lane(moonraker):
+    """The window lane of a one-toolhead printer: lane_data's first lane, else Moonraker's active spool."""
+    lane = {"lane": 1, "name": "head", "material": "", "color": "", "loaded": False, "spool": None,
+            "spool_name": ""}
+    try:
+        found = sorted(lanes_from_lane_data(moonraker.lane_data()))
+    except RuntimeError:
+        found = []
+    if found:
+        _number, spool_id, material, color = found[0]
+        lane.update(spool=spool_id, material=material or "", color=normalize_color(color))
+    if not lane["spool"]:
+        try:
+            active = (moonraker._request("/server/spoolman/spool_id").get("result") or {}).get("spool_id")
+        except RuntimeError:
+            active = None
+        if isinstance(active, int) and active > 0:
+            lane["spool"] = active
+    lane["loaded"] = bool(lane["spool"] or lane["material"])
+    return lane
+
+
+def klipper_target(moonraker):
+    """"klipper" for a Klipper printer the other export steps don't handle (no Zmod zmod_color, no Kiln
+    ifs_materials, no Snapmaker U1 print_task_config), else None. Returns (target, objects)."""
+    try:
+        objects = moonraker._request("/printer/objects/list").get("result", {}).get("objects") or []
+    except RuntimeError:
+        return None, []
+    if any(name in objects for name in ("zmod_color", "ifs_materials", "print_task_config")):
+        return None, objects
+    return "klipper", objects
+
+
 def kiln_extras(moonraker, objects):
     """{"mesh", "adaptive": PRINT_START's mesh_every_print / adaptive_mesh (None: no PRINT_START macro),
     "timelapse": None without the timelapse plugin, else Moonraker's timelapse "enabled" setting}."""
@@ -2503,7 +2542,7 @@ def kiln_extras(moonraker, objects):
     return extras
 
 
-def kiln_job(moonraker, info, lines, title, choices):
+def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
     """The export window's job for a Kiln printer (export_job's shape) from kiln_printer's info, plus
     "info" (kept out of the window: the AFC names and maps the file's lines need)."""
     level, adaptive, frames = kiln_file_options(lines)
@@ -2512,12 +2551,13 @@ def kiln_job(moonraker, info, lines, title, choices):
     if choices["adaptive"] is None:
         default = adaptive if adaptive is not None else extras["adaptive"]
         choices["adaptive"] = bool(1 if default is None else default)
-    show = {"bed_level": level != "none", "adaptive": level != "none"
+    kiln = platform == "kiln"  # other Klipper start macros differ: no bed leveling option there
+    show = {"bed_level": kiln and level != "none", "adaptive": kiln and level != "none"
             and (adaptive is not None or extras["adaptive"] is not None),
             "timelapse": extras["timelapse"] is not None}
     lanes = [dict(lane) for lane in info["lanes"]]
-    return {"title": title, "printer": moonraker.url, "printer_name": "Kiln",
-            "lane_word": "Lane" if info["afc"] else "Slot", "auto_pa": False, "show": show,
+    return {"title": title, "printer": moonraker.url, "printer_name": "Kiln" if kiln else "Klipper",
+            "lane_word": "Lane" if info["afc"] or not kiln else "Slot", "auto_pa": False, "show": show,
             "timelapse_off": extras["timelapse"] is False, "thumbnail": gcode_thumbnail(lines),
             "tools": plan_map(gcode_tools(lines), lanes), "lanes": lanes, "choices": choices,
             "print_setup": True, "info": info}
@@ -2560,7 +2600,7 @@ def kiln_map_lines(picks, tools, info):
 
 
 def kiln_export_options(path, moonraker, objects, choices, review=None, title="", on_mismatch="keep",
-                        use_afc="auto"):
+                        use_afc="auto", platform="kiln"):
     """Write the Kiln map and print options into the G-code at path; export_print_options' contract.
     use_afc "never" maps to the IFS slots even when the printer runs AFC."""
     if use_afc == "never":
@@ -2568,22 +2608,23 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     with open(path, "r", encoding="utf-8", errors="replace", newline="") as handle:
         lines = kiln_strip_previous(handle.readlines())
     title = title or os.path.basename(path)
-    info = kiln_printer(moonraker, objects)
+    info = kiln_printer(moonraker, objects, platform)
     renamed = {}
-    if not info["afc"]:
+    if not info["afc"] and platform == "kiln":
         tools = [t["tool"] for t in gcode_tools(lines)]
         try:
             lines, renamed = kiln_renumber_tools(lines, tools)
         except LookupError as error:
             return False, str(error), None
-    job = kiln_job(moonraker, info, lines, title, choices)
+    job = kiln_job(moonraker, info, lines, title, choices, platform)
     if not job["tools"]:
         return True, "no tools used: file unchanged", None
     picks = {row["tool"]: row["lane"] for row in job["tools"] if row["lane"]}
     choices, answer, action = job["choices"], None, "auto"
     if review is not None:
         def refresh():
-            job.update(kiln_job(moonraker, kiln_printer(moonraker, objects), lines, title, choices))
+            job.update(kiln_job(moonraker, kiln_printer(moonraker, objects, platform), lines, title, choices,
+                                platform))
             return {k: v for k, v in job.items() if k != "info"}
         action, data = review({k: v for k, v in job.items() if k != "info"}, refresh)
         if action == "cancel":
@@ -2596,10 +2637,12 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
             answer = {"choices": choices, "window_off": bool(data.get("window_off"))}
             if action == "apply":
                 picks = clean_picks(data.get("map"), {row["tool"] for row in job["tools"]})
-    if action == "auto":  # automatic picks (no window, or it never showed)
+    unknown = platform == "klipper" and not info["afc"] and not any(lane["loaded"] for lane in info["lanes"])
+    if action == "auto" and not unknown:  # automatic picks (no window, or it never showed); a toolhead
+        # whose spool the printer doesn't know (no reader scan, no active spool) can't be checked
         problems = mismatch_problems(job["tools"], on_mismatch, job["lane_word"].lower())
         if problems:
-            log_event("info", "export_stopped", host=moonraker.url, printer="kiln", problems=problems)
+            log_event("info", "export_stopped", host=moonraker.url, printer=platform, problems=problems)
             return False, "the printer's %ss don't match the file (on_mismatch %s): %s" % (
                 job["lane_word"].lower(), on_mismatch, "; ".join(problems)), None
     show = job["show"]
@@ -2618,21 +2661,30 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     text = ""
     if action != "skip":
         tools = [row["tool"] for row in job["tools"]]
-        out, problems = kiln_map_lines(picks, tools, job["info"])
+        if job["info"]["afc"] or platform == "kiln":
+            out, problems = kiln_map_lines(picks, tools, job["info"])
+        else:  # one toolhead: every tool prints from it, nothing to map
+            out, problems = [], []
         if problems:
             return False, "the lanes don't fit the file: " + "; ".join(problems), answer
         newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
-        block = ["%s start (%s map from %s)%s" % (KILN_MARK, "AFC lane" if job["info"]["afc"] else "IFS slot",
+        mark = KILN_MARK if platform == "kiln" else KLIPPER_MARK
+        block = ["%s start (%s map from %s)%s" % (mark, "AFC lane" if job["info"]["afc"] else "IFS slot",
                                                    moonraker.url, newline)]
-        block += [line.rstrip("\n") + newline for line in out] + ["%s end%s" % (KILN_MARK, newline)]
+        block += [line.rstrip("\n") + newline for line in out] + ["%s end%s" % (mark, newline)]
         at = 1 if lines and lines[0].startswith(";") else 0  # keep the first line first
-        lines[at:at] = block
+        if out:  # one toolhead: no block
+            lines[at:at] = block
         word = job["lane_word"].lower()
-        text = ", ".join("T%d->%s %s" % (t, word, job["info"]["names"].get(lane, lane) if job["info"]["afc"] else lane)
-                         for t, lane in sorted(picks.items()))
+        if job["info"]["afc"] or platform == "kiln":
+            text = ", ".join("T%d->%s %s" % (t, word, job["info"]["names"].get(lane, lane) if job["info"]["afc"]
+                                             else lane) for t, lane in sorted(picks.items()))
+        else:
+            head = job["lanes"][0] if job["lanes"] else {}
+            text = "one toolhead: %s" % (head.get("spool_name") or head.get("material") or "spool not known, not checked")
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.writelines(lines)
-    log_event("info", "export", host=moonraker.url, printer="kiln", map=text, notes=notes, action=action)
+    log_event("info", "export", host=moonraker.url, printer=platform, map=text, notes=notes, action=action)
     head = text or ("map skipped" if action == "skip" else "no tool map")
     return True, "; ".join([head] + notes), answer
 
@@ -3143,10 +3195,10 @@ spool's settings. Do it before slicing.</p>
   <button id="mapApply" disabled>Apply presets, keep colors</button></div>
 <table id="mapTable" hidden><thead><tr><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
 <div class="status" id="plateMapStatus"></div>
-<p class="note">Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS): at export, pick the
+<p class="note">Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS; any other Klipper printer): at export, pick the
 head or lane for each tool, bed leveling, timelapse and auto PA. Add the LaneTag export step to the print preset's
 Plugins list; its Config holds the step's own settings. <b>The U1 and Zmod windows need LaneTag for Klipper 0.9 or
-later on the printer</b>, which applies the choices when the print starts; the Kiln window needs nothing there.</p>
+later on the printer</b>, which applies the choices when the print starts; the Kiln and Klipper windows need nothing there.</p>
 <div class="row"><label>Export window <select id="exportWindow">
   <option value="show">Show it at every export</option>
   <option value="auto">Don't show it: automatic heads, last choices</option>
@@ -5665,12 +5717,14 @@ if orca is not None:
         """The export step for printer ("u1"; "zmod": Creator 5 or AD5X on Zmod; "kiln": AD5X on Kiln OS):
         the export window, then "; lanetag_*" lines (Kiln: its own map and print option lines). cfg: the
         step's config (export_step_config)."""
-        cfg = cfg or export_step_config(None, KILN_STEP_DEFAULTS if printer == "kiln" else EXPORT_STEP_DEFAULTS)
+        cfg = cfg or export_step_config(None, KILN_STEP_DEFAULTS if printer in ("kiln", "klipper")
+                                        else EXPORT_STEP_DEFAULTS)
         if ctx.step != orca.slicing.Step.psGCodePostProcess or not ctx.gcode_path:
             return orca.ExecutionResult.success()
         try:
             settings = load_settings()
-            matches = {"u1": is_u1_printer, "zmod": is_zmod_printer, "kiln": is_kiln_printer}[printer]
+            matches = {"u1": is_u1_printer, "zmod": is_zmod_printer, "kiln": is_kiln_printer,
+                       "klipper": lambda model: True}[printer]
             if settings[EXPORT_KEY] == "off" or not matches(ctx.config_value("printer_model")):
                 return orca.ExecutionResult.success()
             host = cfg["printer_url"] or (ctx.config_value("print_host") or "").strip()
@@ -5693,6 +5747,8 @@ if orca is not None:
                 printer = "u1" if map_target(moonraker) == "u1" else None
             elif printer == "kiln":
                 printer, objects = kiln_target(moonraker)
+            elif printer == "klipper":
+                printer, objects = klipper_target(moonraker)
             else:
                 printer = zmod_target(moonraker)
             if not printer:
@@ -5709,10 +5765,10 @@ if orca is not None:
                 review = lambda job, refresh: export_dialog(ui, job, refresh, cancelled)  # noqa: E731
             title = re.sub(r"(\.gcode)?(\.3mf)?$", "", os.path.basename(getattr(ctx, "output_name", "") or ctx.gcode_path),
                            flags=re.IGNORECASE)
-            if printer == "kiln":
+            if printer in ("kiln", "klipper"):
                 ok, text, answer = kiln_export_options(ctx.gcode_path, moonraker, objects,
                                                        settings[EXPORT_CHOICES_KEY], review, title,
-                                                       cfg["on_mismatch"], cfg["use_afc"])
+                                                       cfg["on_mismatch"], cfg["use_afc"], printer)
             else:
                 ok, text, answer = export_print_options(ctx.gcode_path, moonraker, settings[EXPORT_CHOICES_KEY],
                                                         review, title, printer, cfg["on_mismatch"])
@@ -5752,6 +5808,14 @@ if orca is not None:
         def get_name(self):
             return "LaneTag Kiln export"
 
+    class KlipperExport(ExportStep):
+        """Export step for any other Klipper printer: AFC lanes, or its one toolhead's spool."""
+        printer = "klipper"
+        defaults = KILN_STEP_DEFAULTS
+
+        def get_name(self):
+            return "LaneTag Klipper export"
+
     class U1Export(ExportStep):
         """Export step for the Snapmaker U1."""
         printer = "u1"
@@ -5776,5 +5840,6 @@ if orca is not None:
             orca.register_capability(LaneTagTab)
             orca.register_capability(SpoolmanTab)
             orca.register_capability(U1Export)
+            orca.register_capability(KlipperExport)
             orca.register_capability(ZmodExport)
             orca.register_capability(KilnExport)
