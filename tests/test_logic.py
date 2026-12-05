@@ -984,6 +984,19 @@ class ExportTest(unittest.TestCase):
         self.assertIn("T0->slot 2", text)
         self.assertNotIn("auto PA", text)
 
+    def test_zmod_file_without_md5_gets_one(self):
+        import hashlib
+        osp.export_print_options(self.path, ExportMoonraker(), None, printer="ad5x")
+        lines = self.read().splitlines(True)
+        self.assertTrue(lines[0].startswith("; MD5:"))
+        # Zmod's checkMD5.sh: grep -v '^; MD5:' | md5sum
+        rest = "".join(line for line in lines if not line.startswith("; MD5:"))
+        self.assertEqual(lines[0].split(":", 1)[1].strip(), hashlib.md5(rest.encode()).hexdigest())
+
+    def test_u1_file_without_md5_stays_without(self):
+        osp.export_print_options(self.path, ExportMoonraker(), None, printer="u1")
+        self.assertNotIn("; MD5:", self.read())
+
     def test_window_never_shown_writes_automatic_picks(self):
         ok, text, answer = osp.export_print_options(
             self.path, ExportMoonraker(), {"timelapse": True},

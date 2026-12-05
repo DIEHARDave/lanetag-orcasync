@@ -1886,6 +1886,9 @@ EXPORT_PRINTERS = {"u1": "Snapmaker U1", "c5": "Creator 5", "ad5x": "AD5X"}
 # What a lane is on each printer, and whether the export window offers Auto PA (per head, before the print).
 EXPORT_LANE_WORDS = {"ad5x": "Slot"}
 EXPORT_AUTO_PA = ("u1", "c5")
+# Zmod checks a G-code file's "; MD5:" line at print start (a file without one gets a warning): the
+# export step adds one there, as Zmod Preprocess does.
+EXPORT_ADD_MD5 = ("c5", "ad5x")
 FLASHFORGE_PORTS = (8898, 8899)  # OrcaSlicer's Flashforge host type; Moonraker is on 7125 then
 
 
@@ -2041,12 +2044,17 @@ def write_print_options(lines, option_lines):
 MD5_LINE_RE = re.compile(r"^(;\s*MD5:\s*)[0-9a-fA-F]*")
 
 
-def fix_md5(lines):
+def fix_md5(lines, add=False):
     """A "; MD5:<hex>" line (Zmod Preprocess adds one; Zmod checks it at print start and deletes a file
     that fails) gets the checksum of the edited file: MD5 of every line but the MD5 lines, as Zmod's
-    checkMD5.sh computes it. Files without one are returned as they are."""
+    checkMD5.sh computes it. A file without one gets one on its first line when add (Zmod printers:
+    Zmod warns about a G-code file without it), else is returned as it is."""
     if not any(line.startswith("; MD5:") for line in lines[:GCODE_HEAD_LINES]):
-        return lines
+        if not add or not lines:
+            return lines
+        newline = "\r\n" if lines[0].endswith("\r\n") else "\n"
+        digest = hashlib.md5("".join(lines).encode("utf-8"))
+        return ["; MD5:%s%s" % (digest.hexdigest(), newline)] + lines
     digest = hashlib.md5()
     for line in lines:
         if not line.startswith("; MD5:"):
@@ -2096,7 +2104,7 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
     choices = export_choices(choices)
     option_lines = print_option_lines(picks, choices, job["auto_pa"])
     with open(path, "w", encoding="utf-8", newline="") as handle:
-        handle.writelines(fix_md5(write_print_options(lines, option_lines)))
+        handle.writelines(fix_md5(write_print_options(lines, option_lines), add=printer in EXPORT_ADD_MD5))
     log_event("info", "export", host=moonraker.url, lines=option_lines)
     word = job["lane_word"].lower()
     text = ", ".join("T%d->%s %d" % (tool, word, lane) for tool, lane in sorted(picks.items()))

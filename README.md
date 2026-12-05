@@ -141,7 +141,7 @@ Left: the Creator 5 window; the Snapmaker U1's looks the same. Right: the AD5X w
   OrcaSlicer's own Flashforge send dialog on the Creator 5. The AD5X gets the same dialog; there it had no **Flow calibration** box.
 - **Use 3MF instead of G-code:** OrcaSlicer runs the step on each plate's G-code before it packs the `.gcode.3mf`. That happens on OrcaSlicer's main thread, where no window can open. The step writes the automatic heads and your last choices, and LaneTag for Klipper reads them from the plate inside the 3MF. A window that doesn't open within 8 seconds does the same.
 
-A file with a `; MD5:` line (Zmod Preprocess adds one; Zmod deletes a file whose checksum fails) gets the checksum of the edited file, so the plugins can run in either order.
+Zmod checks a G-code file's `; MD5:` line when the print starts. It warns about a file without one, and deletes a file whose checksum fails. A file that already has one (Zmod Preprocess adds it) gets the checksum of the edited file, so the plugins can run in either order. A file without one gets one, so a plain G-code upload (not 3MF) prints without the warning; Zmod Preprocess is not needed for that.
 
 Without this plugin, both host types still print: LaneTag for Klipper's `pa_auto_calibrate: missing` alone skips Zmod's Auto PA for spools with a stored value.
 
