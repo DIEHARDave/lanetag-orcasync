@@ -977,6 +977,15 @@ class ExportTest(unittest.TestCase):
         self.assertIsNone(answer)
         self.assertIn("; lanetag_map = 0:1,1:0\n; lanetag_bed_level = 1\n; lanetag_timelapse = 1\n", self.read())
 
+    def test_lane_spools_from_save_variables(self):
+        lanes = {"T0": {"lane": "0", "spool_id": None, "material": "PLA"},
+                 "T1": {"lane": "1", "spool_id": 7, "material": "PLA"},
+                 "T2": {"lane": "2", "material": "PLA"},
+                 "T3": {"lane": "3", "spool_id": None}}
+        filled = osp.fill_lane_spools(lanes, {"afc_spool_lane1": 102, "afc_spool_lane2": 91,
+                                              "ff_nfc_slot3_spool": 90, "afc_spool_lane4": 0})
+        self.assertEqual([osp.lane_spool_id(filled[k]) for k in ("T0", "T1", "T2", "T3")], [102, 7, 90, None])
+
     def test_md5_line_follows_the_edit(self):
         import hashlib
         body = EXPORT_GCODE

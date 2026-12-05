@@ -308,6 +308,38 @@ def normalize_color(value):
     return "#" + text.upper() if re.fullmatch(r"[0-9A-Fa-f]{6}", text) else ""
 
 
+# Zmod's AFC panel keeps a lane's Spoolman spool in afc_spool_lane<n>, LaneTag for Klipper in
+# ff_nfc_slot<n>_spool (n from 1). On the Creator 5 the lane_data records HelixScreen writes can lack
+# spool_id while these still name the spool.
+SPOOL_VARIABLES = ("afc_spool_lane%d", "ff_nfc_slot%d_spool")
+
+
+def lane_spool_id(lane):
+    spool_id = lane.get("spool_id")
+    return spool_id if isinstance(spool_id, int) and spool_id > 0 else None
+
+
+def fill_lane_spools(value, variables):
+    """lane_data with a missing spool_id taken from the printer's save_variables (SPOOL_VARIABLES)."""
+    filled = {}
+    for key, lane in (value or {}).items():
+        if isinstance(lane, dict) and not lane_spool_id(lane):
+            try:
+                number = int(str(lane.get("lane", ""))) + 1
+            except ValueError:
+                number = None
+            for name in SPOOL_VARIABLES if number else ():
+                try:
+                    spool_id = int(variables.get(name % number) or 0)
+                except (TypeError, ValueError):
+                    spool_id = 0
+                if spool_id > 0:
+                    lane = dict(lane, spool_id=spool_id)
+                    break
+        filled[key] = lane
+    return filled
+
+
 def lanes_from_lane_data(value):
     """(slot number, spool id, lane material, lane color) for each lane, slot = lane + 1."""
     lanes = []
@@ -1223,8 +1255,15 @@ class Moonraker:
 
     def lane_data(self):
         # No lane_data namespace (HTTP 404) means no producer has written lanes yet.
-        return self._request("/server/database/item?namespace=lane_data", missing={}).get(
+        value = self._request("/server/database/item?namespace=lane_data", missing={}).get(
             "result", {}).get("value") or {}
+        if any(isinstance(lane, dict) and not lane_spool_id(lane) for lane in value.values()):
+            try:
+                variables = (self.query("save_variables").get("save_variables") or {}).get("variables") or {}
+            except RuntimeError:
+                variables = {}
+            value = fill_lane_spools(value, variables)
+        return value
 
     def query(self, *objects):
         """Klipper status of the named printer objects ({} for one Klipper doesn't have)."""
