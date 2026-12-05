@@ -838,11 +838,12 @@ class MapPlateTest(unittest.TestCase):
         self.assertEqual(rows[0]["lane"], 2)
 
     def test_map_plate_reads_plate_slots(self):
-        snap = {"slots": ["Generic PETG", "Generic PLA", "Mix"], "mixed": [False, False, True],
+        snap = {"slots": ["Generic PETG", "_local/spoolman/Sunlu PLA", "Mix"], "mixed": [False, False, True],
                 "slot_types": ["PETG", "PLA", "PLA"], "slot_colors": ["#FF0000", "#000000", "#777777"],
                 "candidates": CANDIDATES}
         reply = osp.map_plate(MapMoonraker(), snap)
         self.assertEqual([(r["slot"], r["lane"]) for r in reply["map_rows"]], [(1, 2), (2, 4)])
+        self.assertEqual(reply["map_rows"][1]["preset"], "Sunlu PLA")
         self.assertEqual(reply["map_lanes"][0]["preset"], "Sunlu PLA+ 2.0")
         self.assertFalse(reply["map_lanes"][2]["loaded"])
         self.assertIn("No matching preset", reply["map_lanes"][1]["status"])

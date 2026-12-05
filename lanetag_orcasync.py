@@ -1640,7 +1640,7 @@ def plan_map(slots, lanes):
 def plate_slots(snap):
     """The plate's physical slots: [{"slot", "preset", "type", "color"}] (1-based slot numbers)."""
     slots, types, colors = snap["slots"], snap.get("slot_types") or [], snap.get("slot_colors") or []
-    return [{"slot": n, "preset": base_name(slots[n - 1]),
+    return [{"slot": n, "preset": base_name(str(slots[n - 1]).rsplit("/", 1)[-1]),  # bundle: _local/<id>/<name>
              "type": types[n - 1] if n - 1 < len(types) else "",
              "color": normalize_color(colors[n - 1]) if n - 1 < len(colors) else ""}
             for n in physical_slots(slots, snap.get("mixed") or [])]
