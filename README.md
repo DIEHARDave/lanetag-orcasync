@@ -105,7 +105,9 @@ A plate that is already painted keeps its colors: untick Sync and Auto apply, so
 
 ## Snapmaker U1 export window
 
-When you export or send G-code for a Snapmaker U1 (printer model "U1"), a window opens:
+Turn it on once per print (process) preset you use on the U1: OrcaSlicer runs an export step only when the process preset's **Plugins** list has it. Add **LaneTag U1 export**, the same way as Kiln IFS Tool Map, and save the preset (a system preset becomes a user preset).
+
+Then, when you export or send G-code for a Snapmaker U1 (printer model "U1"), a window opens:
 
 - one row per tool the file uses, with the toolhead picked for it, material first, then the closest color; change any of them;
 - **Bed leveling** and **Timelapse** on or off;
