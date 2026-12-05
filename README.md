@@ -101,7 +101,7 @@ The **Left** column of the Sync table shows each spool's remaining weight from S
 
 ## Plate presets from lanes
 
-A plate that is already painted keeps its colors: untick Sync and Auto apply, so nothing changes the slots. **Find lanes** in the **LaneTag** tab picks a lane for each slot, material first, then the closest color, and changes nothing. Change a pick in the table if you want another lane. **Apply presets, keep colors** then gives each slot the preset of the spool in its lane, and that printer's pressure advance, and puts the plate's color back. Do it before slicing. At export, the printer's export window (Zmod Preprocess, Kiln IFS Tool Map, or the U1 window below) sends each tool to its lane.
+A plate that is already painted keeps its colors: untick Sync and Auto apply, so nothing changes the slots. **Find lanes** in the **LaneTag** tab picks a lane for each slot, material first, then the closest color, and changes nothing. Change a pick in the table if you want another lane. **Apply presets, keep colors** then gives each slot the preset of the spool in its lane, and that printer's pressure advance, and puts the plate's color back. A printer whose LaneTag for Klipper has `pa_override` on applies the Spoolman pressure advance itself at print time; then the slots get no pressure advance edit, because OrcaSlicer keeps only one unsaved filament edit and would ask to transfer or discard it at the next slot. Do it before slicing. At export, the printer's export window (Zmod Preprocess, Kiln IFS Tool Map, or the U1 window below) sends each tool to its lane.
 
 ## Snapmaker U1 export window
 

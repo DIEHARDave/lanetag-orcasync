@@ -518,7 +518,8 @@ class PrinterPaTest(unittest.TestCase):
         mr = FakePaMoonraker({"key": "c5", "name": "Creator 5", "record": True})
         snap = {"pa_saved_key": "", "pa_apply": True}
         link = osp.resolve_pa(mr, snap)
-        self.assertEqual(link, {"key": "c5", "name": "Creator 5", "record": True, "fields": {}, "nozzles": {}})
+        self.assertEqual(link, {"key": "c5", "name": "Creator 5", "record": True, "fields": {}, "override": False,
+                                "nozzles": {}})
         self.assertEqual((snap["pa_key"], snap["pa_field"], snap["pa_source"]), ("c5", "pa_c5", "printer"))
 
     def test_nozzle_fields(self):
@@ -540,12 +541,19 @@ class PrinterPaTest(unittest.TestCase):
         self.assertEqual(osp.nozzle_label("025"), "0.25")
         self.assertEqual(osp.pa_field("c5", "06_hf"), "pa_c5_06_hf")
 
-    def test_saved_key_wins_without_asking(self):
+    def test_printer_override_means_no_slot_pa(self):
+        # The printer applies Spoolman PA itself: no unsaved PA edits in OrcaSlicer (one at a time only).
+        mr = FakePaMoonraker({"key": "u1", "name": "Snapmaker U1", "override": True, "fields": {"0": "pa_u1_04"}})
+        snap = {"pa_saved_key": "", "pa_apply": True, "nozzle": "04"}
+        osp.resolve_pa(mr, snap)
+        self.assertEqual((snap["pa_key"], snap["pa_field"], snap["pa_head_fields"], snap["pa_printer_applies"]),
+                         ("u1", "", {}, True))
+
+    def test_saved_key_wins(self):
         mr = FakePaMoonraker({"key": "u1", "name": "Snapmaker U1"})
         snap = {"pa_saved_key": "shared", "pa_apply": False}
         self.assertIsNone(osp.resolve_pa(mr, snap))
         self.assertEqual((snap["pa_key"], snap["pa_field"], snap["pa_source"]), ("shared", "", "saved"))
-        self.assertEqual(mr.queries, 0)
 
     def test_not_linked_without_a_key(self):
         for pa in (None, {"key": "Bad-Key"}):

@@ -1030,21 +1030,27 @@ def printer_pa_link(moonraker):
         if str(head).isdigit() and str(field).startswith(PA_FIELD_PREFIX + key):
             fields[int(head)] = str(field)
     return {"key": key, "name": str(pa.get("name") or key), "record": bool(pa.get("record")), "fields": fields,
+            "override": bool(pa.get("override")),
             "nozzles": {int(h): str(n) for h, n in (pa.get("nozzles") or {}).items() if str(h).isdigit()}}
 
 
 def resolve_pa(moonraker, snap):
     """Worker: the printer's pa_<key> into snap. The key picked on the LaneTag page for this printer wins;
     else the one the printer reports. Neither: not linked (pa_key ""), so no value is guessed.
-    Returns the printer's own link (None when it reports none or was not asked)."""
+    A printer with pa_override applies the Spoolman value itself at print time: then no slot gets a PA
+    edit, because OrcaSlicer keeps one unsaved filament edit at a time and the next slot's preset switch
+    would ask to transfer or discard it. Returns the printer's own link (None when it reports none)."""
     saved = snap.get("pa_saved_key") or ""
-    link = None if saved else printer_pa_link(moonraker)
+    found = printer_pa_link(moonraker)
+    link = None if saved else found
     key = saved or (link["key"] if link else "")
     snap["pa_key"] = key
     snap["pa_source"] = "saved" if saved else "printer" if link else ""
-    snap["pa_field"] = pa_field(key, snap.get("nozzle") or "") if key and snap.get("pa_apply") else ""
+    snap["pa_printer_applies"] = bool(found and found["override"])
+    apply = snap.get("pa_apply") and not snap["pa_printer_applies"]
+    snap["pa_field"] = pa_field(key, snap.get("nozzle") or "") if key and apply else ""
     # The printer knows each head's nozzle: its own field per head wins over the preset's nozzle.
-    snap["pa_head_fields"] = dict(link["fields"]) if link and snap.get("pa_apply") else {}
+    snap["pa_head_fields"] = dict(link["fields"]) if link and apply else {}
     return link
 
 
