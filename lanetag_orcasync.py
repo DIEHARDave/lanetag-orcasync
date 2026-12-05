@@ -224,15 +224,27 @@ def choose_parent(vendor, material, line, systems):
                                         -len(_tokens(s["base"], True) - line_loose),
                                         len(line_exact & _tokens(s["base"])), -len(s["base"])))
 
+    # The exact type first, then its family: OrcaSlicer types SUNLU PLA+ as "PLA", so a Spoolman "PLA+"
+    # finds no built-in of type "PLA+" and falls back to PLA ones.
+    family_cf = base_material(material).casefold()
     typed = [s for s in systems if (s["type"] or "").casefold() == material_cf]
-    own = [s for s in typed if (s["vendor"] or "").casefold() == vendor_cf]
-    generic = [s for s in typed if s["base"].casefold().startswith("generic ")]
-    exact_generic = [s for s in generic if s["base"].casefold() == "generic " + material_cf]
-    for pool in (own, exact_generic, generic):
-        found = pick([s for s in pool if s["global"]])
+    family = [s for s in systems if family_cf and base_material(s["type"]).casefold() == family_cf]
+    pools = []
+    for group, name in ((typed, material_cf), (family, family_cf)):
+        own = [s for s in group if (s["vendor"] or "").casefold() == vendor_cf]
+        generic = [s for s in group if s["base"].casefold().startswith("generic ")]
+        exact_generic = [s for s in generic if s["base"].casefold() == "generic " + name]
+        pools.append((own, exact_generic, generic, group))
+    for own, exact_generic, generic, _group in pools:
+        for pool in (own, exact_generic, generic):
+            found = pick([s for s in pool if s["global"]])
+            if found:
+                return found
+    for own, _exact, generic, group in pools:
+        found = pick(own) or pick(generic) or pick(group)
         if found:
             return found
-    return pick(own) or pick(generic) or pick(typed)
+    return None
 
 
 def most_common(values):

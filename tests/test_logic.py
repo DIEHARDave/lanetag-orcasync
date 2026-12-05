@@ -132,6 +132,14 @@ class ParentTest(unittest.TestCase):
         self.assertEqual(osp.choose_parent("Sunlu", "PLA", "Sunlu PLA Matte", systems)["name"],
                          "SUNLU PLA Matte @System")
 
+    def test_family_when_no_builtin_has_the_exact_type(self):
+        # OrcaSlicer types SUNLU PLA+ as "PLA": a Spoolman "PLA+" spool still gets the vendor's own parent
+        systems = [{"name": "SUNLU PLA+ @System", "base": "SUNLU PLA+", "vendor": "SUNLU", "type": "PLA", "global": True},
+                   {"name": "SUNLU PLA Matte @System", "base": "SUNLU PLA Matte", "vendor": "SUNLU", "type": "PLA", "global": True},
+                   {"name": "Generic PLA @System", "base": "Generic PLA", "vendor": "Generic", "type": "PLA", "global": True}]
+        self.assertEqual(osp.choose_parent("SUNLU", "PLA+", "SUNLU PLA+", systems)["name"], "SUNLU PLA+ @System")
+        self.assertEqual(osp.choose_parent("Jayo", "PLA+", "Jayo PLA+", systems)["name"], "Generic PLA @System")
+
     def test_none_without_a_material_match(self):
         self.assertIsNone(osp.choose_parent("X", "PEEK", "X PEEK", SYSTEMS))
 
