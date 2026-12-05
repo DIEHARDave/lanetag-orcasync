@@ -13,12 +13,14 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 
 - **Direct Sync:** the simplest sync, like an AMS Sync button. For each lane the printer reports, it selects *your* filament preset for that slot. It uses the spool loaded in the lane, not just its material, so a spool of Sunlu HS PLA+ 2.0 gets your tuned "Sunlu HS PLA+ 2.0" preset instead of Generic PLA.
 - **Create missing presets:** for Spoolman filaments OrcaSlicer has no preset for, it creates template presets you can tune. Each one is named "LT-" plus the vendor and product line, for example "LT-Jayo PLA", inherits the closest built-in preset, and takes its temperatures and density from Spoolman.
+- **Export windows:** at export, pick the lane or head for each tool, bed leveling and timelapse, for the Snapmaker U1, the Flashforge Creator 5 and AD5X on Zmod, and the AD5X on Kiln OS. **The U1 and Zmod windows need [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer**, which applies the choices when the print starts. The Kiln window needs nothing on the printer.
 - **Filament ids for Spoolman:** writes each Spoolman filament's `orca_filament_id`, so the printer's `lane_data` carries a `filament_id` that OrcaSlicer's own sync understands.
 
 ## Requirements
 
 - An OrcaSlicer build with Python plugins (2.5 alpha or later).
 - A printer whose Moonraker publishes `lane_data` with a `spool_id` per lane, for example through AFC, zmod_afclite, [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper), [LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag), Happy Hare or HelixScreen.
+- For the U1 and Zmod export windows and the pressure advance **Auto** link: [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer. Without it the window still opens and writes the file, but the printer ignores the choices, and the window says so. Direct Sync, Plate presets Sync, the Kiln export window and everything else work without it.
 - Moonraker with a `[spoolman]` section. The plugin reaches Spoolman through Moonraker's `/server/spoolman/proxy`, unless you set a Spoolman server on the LaneTag tab (see [Spoolman server](#spoolman-server)).
 
 ## Install
@@ -129,7 +131,7 @@ Left: the Creator 5 window; the Snapmaker U1's looks the same. Right: the AD5X w
 ; lanetag_auto_pa = missing
 ```
 
-[LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) on the printer applies them when the print starts. The window says so when the printer's copy is too old to do that. **Skip** exports the file unchanged; **Cancel** stops the export. The window remembers your last choices. With **Don't show this window again** it writes the automatic heads and your last choices without asking. **Export window** on the **LaneTag** tab turns the window back on, or the whole step off. Other printers are left alone and the plugin makes no network call for them.
+**These lines need [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer**: it applies them when the print starts (U1: at `SDCARD_PRINT_FILE`; Zmod: at `_ZSDCARD_PRINT_FILE`). Without it, or with an older version, the printer ignores them, and the window and the export result say so. The Kiln export (below) writes Kiln's own commands instead and needs nothing on the printer. **Skip** exports the file unchanged; **Cancel** stops the export. The window remembers your last choices. With **Don't show this window again** it writes the automatic heads and your last choices without asking. **Export window** on the **LaneTag** tab turns the window back on, or the whole step off. Other printers are left alone and the plugin makes no network call for them.
 
 ### Step settings
 

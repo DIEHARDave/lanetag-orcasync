@@ -3145,7 +3145,8 @@ spool's settings. Do it before slicing.</p>
 <div class="status" id="plateMapStatus"></div>
 <p class="note">Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS): at export, pick the
 head or lane for each tool, bed leveling, timelapse and auto PA. Add the LaneTag export step to the print preset's
-Plugins list; its Config holds the step's own settings.</p>
+Plugins list; its Config holds the step's own settings. <b>The U1 and Zmod windows need LaneTag for Klipper 0.9 or
+later on the printer</b>, which applies the choices when the print starts; the Kiln window needs nothing there.</p>
 <div class="row"><label>Export window <select id="exportWindow">
   <option value="show">Show it at every export</option>
   <option value="auto">Don't show it: automatic heads, last choices</option>
