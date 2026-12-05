@@ -131,6 +131,28 @@ Left: the Creator 5 window; the Snapmaker U1's looks the same. Right: the AD5X w
 
 [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) on the printer applies them when the print starts. The window says so when the printer's copy is too old to do that. **Skip** exports the file unchanged; **Cancel** stops the export. The window remembers your last choices. With **Don't show this window again** it writes the automatic heads and your last choices without asking. **Export window** on the **LaneTag** tab turns the window back on, or the whole step off. Other printers are left alone and the plugin makes no network call for them.
 
+### Step settings
+
+Each export step has its own settings: **Plugins**, the step, **Config**. They apply to every preset that uses the step.
+
+```json
+{
+  "printer_url": "",
+  "on_mismatch": "error",
+  "if_offline": "skip",
+  "timeout": 3,
+  "use_afc": "auto"
+}
+```
+
+- `printer_url`: empty takes the printer from the printer preset's connection settings (its IP or host), so most setups leave it empty. A Moonraker URL here wins over the preset.
+- `on_mismatch`: what happens when the step picks the lanes by itself (the window is off, or it didn't open) and a tool has no good lane. `error` stops the export when a tool has no loaded lane, no lane of its material, or only a lane of a far color. `material` stops only for the first two, as Kiln IFS Tool Map's `error` does. `keep` writes the picks anyway. Picks you make in the window are never stopped; the window marks the poor ones.
+- `if_offline`: `skip` exports the file unchanged when the printer can't be reached; `error` stops the export.
+- `timeout`: seconds to wait for each printer query (1–30).
+- `use_afc` (Kiln only): `auto` maps to AFC lanes when the printer runs AFC; `never` always maps to the IFS slots.
+
+Whether the window opens is set once for all steps: **Export window** on the **LaneTag** tab.
+
 ### Zmod (Creator 5, AD5X): host types and 3MF
 
 - **Moonraker host type:** the window reads the lanes from Moonraker at the printer's address. The print starts without Zmod's color window: the file's map picks the heads (AD5X: the IFS slots).

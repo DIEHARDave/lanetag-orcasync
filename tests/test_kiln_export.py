@@ -161,6 +161,44 @@ class KilnExportTest(unittest.TestCase):
         self.assertIn("LEVEL=1 ADAPTIVE=1", body)
         self.assertIn("map skipped", text)
 
+    def test_on_mismatch_stops_automatic_picks(self):
+        # T0 red PLA finds red slot 3; T1 white PETG on white slot 1. Make slot 1 black PETG: far color.
+        moonraker = KilnMoonraker()
+        query = moonraker.query
+        moonraker.query = lambda *names: {k: ({"slots": dict(v["slots"], **{"1": {"type": "PETG", "color": "#000000"}})}
+                                              if k == "ifs_materials" else v) for k, v in query(*names).items()}
+        ok, text, _ = osp.kiln_export_options(self.path, moonraker, osp.kiln_target(moonraker)[1], None,
+                                              on_mismatch="error")
+        self.assertFalse(ok)
+        self.assertIn("T1 (PETG #FFFFFF): slot 1, same material, far color", text)
+        self.assertNotIn("IFS_MAP_TOOL", self.read())
+        ok, text, _ = osp.kiln_export_options(self.path, moonraker, osp.kiln_target(moonraker)[1], None,
+                                              on_mismatch="material")
+        self.assertTrue(ok, text)
+        # picks made in the window are never stopped
+        ok, text, _ = osp.kiln_export_options(
+            self.path, moonraker, osp.kiln_target(moonraker)[1], None,
+            review=lambda job, refresh: ("apply", {"map": {"0": 3, "1": 1}, "choices": {}}), on_mismatch="error")
+        self.assertTrue(ok, text)
+
+    def test_use_afc_never(self):
+        ok, text, _ = self.export_with(KilnMoonraker(afc=True), use_afc="never")
+        self.assertTrue(ok, text)
+        self.assertNotIn("SET_MAP", self.read())
+        self.assertIn("IFS_MAP_TOOL TOOL=0 SLOT=3", self.read())
+
+    def export_with(self, moonraker, **kw):
+        return osp.kiln_export_options(self.path, moonraker, osp.kiln_target(moonraker)[1], None, **kw)
+
+    def test_step_config(self):
+        cfg = osp.export_step_config('{"on_mismatch": "KEEP", "timeout": "99", "use_afc": "x", "junk": 1}',
+                                     osp.KILN_STEP_DEFAULTS)
+        self.assertEqual(cfg, {"printer_url": "", "on_mismatch": "keep", "if_offline": "skip",
+                               "timeout": 30.0, "use_afc": "auto"})
+        self.assertNotIn("use_afc", osp.export_step_config("not json"))
+        self.assertEqual(osp.export_step_config({"printer_url": " http://10.0.1.179 "})["printer_url"],
+                         "http://10.0.1.179")
+
     def test_no_print_start_line_hides_bed_mesh(self):
         self.write(GCODE.replace("PRINT_START BED=60 EXTRUDER=220 TOOL=0 LEVEL=1\n", "START_PRINT\n"))
         seen = []

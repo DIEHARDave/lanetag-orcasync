@@ -976,8 +976,9 @@ class ExportTest(unittest.TestCase):
         self.assertFalse(osp.is_zmod_printer("Snapmaker U1"))
 
     def test_ad5x_slots_without_auto_pa(self):
-        ok, text, _ = osp.export_print_options(self.path, ExportMoonraker(), None, printer="ad5x")
-        self.assertTrue(ok)
+        ok, text, _ = osp.export_print_options(self.path, ExportMoonraker(), None, printer="ad5x",
+                                               on_mismatch="error")  # good picks: not stopped
+        self.assertTrue(ok, text)
         body = self.read()
         self.assertIn("; lanetag_map = 0:1,1:0\n", body)
         self.assertNotIn("lanetag_auto_pa", body)

@@ -1208,17 +1208,18 @@ def spoolman_direct(base, path, method="GET", body=None, missing_ok=False):
 
 
 class Moonraker:
-    def __init__(self, url):
+    def __init__(self, url, timeout=HTTP_TIMEOUT):
         self.url = (url or "").strip().rstrip("/")
+        self.timeout = timeout
         if not re.match(r"^https?://[^/]+", self.url):
             raise ValueError("Set the printer's Moonraker URL first, e.g. http://10.0.1.107:7125")
 
     @classmethod
-    def find(cls, candidates):
+    def find(cls, candidates, timeout=HTTP_TIMEOUT):
         """The first candidate URL where Moonraker answers /server/info."""
         errors = []
         for url in candidates:
-            moonraker = cls(url)
+            moonraker = cls(url, timeout)
             try:
                 if "result" in moonraker._request("/server/info"):
                     return moonraker
@@ -1244,7 +1245,7 @@ class Moonraker:
         request = urllib.request.Request(self.url + path, data=data, method="POST" if data else "GET",
                                          headers={"Content-Type": "application/json"} if data else {})
         try:
-            with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
+            with urllib.request.urlopen(request, timeout=getattr(self, "timeout", HTTP_TIMEOUT)) as response:
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             if error.code == 404 and missing is not None:
@@ -1725,7 +1726,8 @@ def plan_map(slots, lanes):
     """Slot -> lane picks. slots: [{"slot", "type", "color", ...}], lanes: [{"lane", "material", "color",
     "loaded", ...}]. For each slot the loaded lane whose material fits best, then the nearest color; a close
     color of the same base material beats a far color of the exact material, and the slot's own lane wins
-    a tie. Returns the slot dicts with "lane" (None: no loaded lane), "note" and "warn" added."""
+    a tie. Returns the slot dicts with "lane" (None: no loaded lane), "note", "warn" and "mismatch" (None, or
+    "lane": no loaded lane, "material": no lane of this material, "color": the closest color is far) added."""
     rows = []
     for slot in slots:
         best = None
@@ -1738,11 +1740,12 @@ def plan_map(slots, lanes):
                    gap if gap is not None else 1000.0, lane["lane"] != slot["slot"])
             if best is None or key < best[0]:
                 best = (key, lane, fit, gap)
-        row = dict(slot, lane=None, note="No loaded lane", warn=True)
+        row = dict(slot, lane=None, note="No loaded lane", warn=True, mismatch="lane")
         if best is not None:
             _key, lane, fit, gap = best
-            row.update(lane=lane["lane"], note=match_note(fit, gap),
-                       warn=fit == 3 or (gap is not None and gap > FAR_COLOR))
+            far = gap is not None and gap > FAR_COLOR
+            row.update(lane=lane["lane"], note=match_note(fit, gap), warn=fit == 3 or far,
+                       mismatch="material" if fit == 3 else "color" if far else None)
         rows.append(row)
     return rows
 
@@ -2135,10 +2138,59 @@ def clean_picks(value, tools):
     return picks
 
 
-def export_print_options(path, moonraker, choices, review=None, title="", printer="u1"):
+# Each export step's own config (OrcaSlicer: Plugins > the step > Config), as Kiln IFS Tool Map has it:
+#   printer_url  "" = the printer preset's host (print_host); else a Moonraker URL that wins over it
+#   on_mismatch  "error": stop when an automatic pick has no loaded lane, another material or a far color;
+#                "material": stop only for no loaded lane or another material (Kiln IFS Tool Map's "error");
+#                "keep": write the picks anyway. Picks made in the export window are never stopped.
+#   if_offline   "skip": printer not reached -> file unchanged; "error": stop the export
+#   timeout      seconds for each printer query
+#   use_afc      Kiln only: "auto" maps to AFC lanes when the printer runs AFC; "never": the IFS slots
+EXPORT_STEP_DEFAULTS = {"printer_url": "", "on_mismatch": "error", "if_offline": "skip", "timeout": 3}
+KILN_STEP_DEFAULTS = dict(EXPORT_STEP_DEFAULTS, use_afc="auto")
+ON_MISMATCH = ("error", "material", "keep")
+
+
+def export_step_config(raw, defaults=EXPORT_STEP_DEFAULTS):
+    """An export step's config (OrcaSlicer's JSON text, or a dict) over defaults, with bad values reset."""
+    cfg = dict(defaults)
+    try:
+        given = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        given = None
+    if isinstance(given, dict):
+        cfg.update({k: v for k, v in given.items() if k in defaults})
+    cfg["printer_url"] = str(cfg.get("printer_url") or "").strip()
+    for key, allowed in (("on_mismatch", ON_MISMATCH), ("if_offline", ("skip", "error")),
+                         ("use_afc", ("auto", "never"))):
+        if key in defaults:
+            value = str(cfg.get(key) or "").strip().lower()
+            cfg[key] = value if value in allowed else defaults[key]
+    try:
+        cfg["timeout"] = min(30.0, max(1.0, float(cfg.get("timeout"))))
+    except (TypeError, ValueError):
+        cfg["timeout"] = float(defaults["timeout"])
+    return cfg
+
+
+def mismatch_problems(rows, on_mismatch, word):
+    """The automatic picks an export stops on under on_mismatch (see EXPORT_STEP_DEFAULTS)."""
+    stop = {"error": ("lane", "material", "color"), "material": ("lane", "material")}.get(on_mismatch, ())
+    problems = []
+    for row in rows:
+        kind = row.get("mismatch")
+        if kind not in stop:
+            continue
+        want = " ".join(v for v in (row.get("type"), row.get("color")) if v) or "?"
+        problems.append("T%d (%s): %s" % (row["tool"], want, "no loaded %s" % word if kind == "lane"
+                                         else "%s %s, %s" % (word, row["lane"], row.get("note") or kind)))
+    return problems
+
+
+def export_print_options(path, moonraker, choices, review=None, title="", printer="u1", on_mismatch="keep"):
     """Write the print options into the G-code at path. review(job, refresh) -> export_dialog's
-    answer; None writes the automatic picks and the given choices. Returns (ok, message, answer):
-    answer {"choices", "window_off"} to save, or None."""
+    answer; None writes the automatic picks and the given choices. on_mismatch stops automatic picks
+    (mismatch_problems). Returns (ok, message, answer): answer {"choices", "window_off"} to save, or None."""
     with open(path, "r", encoding="utf-8", errors="replace", newline="") as handle:
         lines = handle.readlines()
     job = export_job(moonraker, lines, title or os.path.basename(path), choices, printer)
@@ -2152,6 +2204,12 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
             return False, data, None
         if action == "auto":  # the window never showed: automatic picks, the last choices
             review = None
+    if review is None:
+        problems = mismatch_problems(job["tools"], on_mismatch, job["lane_word"].lower())
+        if problems:
+            log_event("info", "export_stopped", host=moonraker.url, printer=printer, problems=problems)
+            return False, "the printer's lanes don't match the file (on_mismatch %s): %s" % (
+                on_mismatch, "; ".join(problems)), None
     if review is not None:
         data = data if isinstance(data, dict) else {}
         answer = {"choices": export_choices(data.get("choices") or choices),
@@ -2167,7 +2225,7 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
         if printer in ZMOD_EXPORTS:  # Zmod
             out = add_zmod_color_data(out)
         handle.writelines(fix_md5(out, add=printer in ZMOD_EXPORTS))
-    log_event("info", "export", host=moonraker.url, lines=option_lines)
+    log_event("info", "export", host=moonraker.url, lines=option_lines, window=review is not None)
     word = job["lane_word"].lower()
     text = ", ".join("T%d->%s %d" % (tool, word, lane) for tool, lane in sorted(picks.items()))
     note = "" if job["print_setup"] else " (LaneTag for Klipper on the printer does not apply them yet: update it)"
@@ -2463,8 +2521,12 @@ def kiln_map_lines(picks, tools, info):
     return out, problems
 
 
-def kiln_export_options(path, moonraker, objects, choices, review=None, title=""):
-    """Write the Kiln map and print options into the G-code at path; export_print_options' contract."""
+def kiln_export_options(path, moonraker, objects, choices, review=None, title="", on_mismatch="keep",
+                        use_afc="auto"):
+    """Write the Kiln map and print options into the G-code at path; export_print_options' contract.
+    use_afc "never" maps to the IFS slots even when the printer runs AFC."""
+    if use_afc == "never":
+        objects = [name for name in objects if name != "AFC" and not name.startswith("AFC_")]
     with open(path, "r", encoding="utf-8", errors="replace", newline="") as handle:
         lines = kiln_strip_previous(handle.readlines())
     title = title or os.path.basename(path)
@@ -2480,7 +2542,7 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     if not job["tools"]:
         return True, "no tools used: file unchanged", None
     picks = {row["tool"]: row["lane"] for row in job["tools"] if row["lane"]}
-    choices, answer, action = job["choices"], None, "apply"
+    choices, answer, action = job["choices"], None, "auto"
     if review is not None:
         def refresh():
             job.update(kiln_job(moonraker, kiln_printer(moonraker, objects), lines, title, choices))
@@ -2496,6 +2558,12 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
             answer = {"choices": choices, "window_off": bool(data.get("window_off"))}
             if action == "apply":
                 picks = clean_picks(data.get("map"), {row["tool"] for row in job["tools"]})
+    if action == "auto":  # automatic picks (no window, or it never showed)
+        problems = mismatch_problems(job["tools"], on_mismatch, job["lane_word"].lower())
+        if problems:
+            log_event("info", "export_stopped", host=moonraker.url, printer="kiln", problems=problems)
+            return False, "the printer's %ss don't match the file (on_mismatch %s): %s" % (
+                job["lane_word"].lower(), on_mismatch, "; ".join(problems)), None
     show = job["show"]
     level = int(bool(choices["bed_level"])) if show["bed_level"] else None
     adaptive = int(bool(choices["adaptive"])) if level and show["adaptive"] else None
@@ -2526,7 +2594,7 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
                          for t, lane in sorted(picks.items()))
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.writelines(lines)
-    log_event("info", "export", host=moonraker.url, printer="kiln", map=text, notes=notes)
+    log_event("info", "export", host=moonraker.url, printer="kiln", map=text, notes=notes, action=action)
     head = text or ("map skipped" if action == "skip" else "no tool map")
     return True, "; ".join([head] + notes), answer
 
@@ -5358,9 +5426,11 @@ if orca is not None:
                 reply["error"] = "Spoolman not found: %s" % reply["error"]
             super()._post(reply)
 
-    def run_export(ctx, printer):
+    def run_export(ctx, printer, cfg=None):
         """The export step for printer ("u1"; "zmod": Creator 5 or AD5X on Zmod; "kiln": AD5X on Kiln OS):
-        the export window, then "; lanetag_*" lines (Kiln: its own map and print option lines)."""
+        the export window, then "; lanetag_*" lines (Kiln: its own map and print option lines). cfg: the
+        step's config (export_step_config)."""
+        cfg = cfg or export_step_config(None, KILN_STEP_DEFAULTS if printer == "kiln" else EXPORT_STEP_DEFAULTS)
         if ctx.step != orca.slicing.Step.psGCodePostProcess or not ctx.gcode_path:
             return orca.ExecutionResult.success()
         try:
@@ -5368,12 +5438,20 @@ if orca is not None:
             matches = {"u1": is_u1_printer, "zmod": is_zmod_printer, "kiln": is_kiln_printer}[printer]
             if settings[EXPORT_KEY] == "off" or not matches(ctx.config_value("printer_model")):
                 return orca.ExecutionResult.success()
-            host = (ctx.config_value("print_host") or "").strip()
+            host = cfg["printer_url"] or (ctx.config_value("print_host") or "").strip()
+            offline = cfg["if_offline"] == "error"
             if not host:
-                return orca.ExecutionResult.success("LaneTag: no printer host, file unchanged")
+                text = "no printer host (printer preset connection, or printer_url in the step's Config)"
+                if offline:
+                    return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "LaneTag: " + text)
+                return orca.ExecutionResult.success("LaneTag: %s, file unchanged" % text)
             try:
-                moonraker = Moonraker.find(export_hosts(host))
+                moonraker = Moonraker.find(export_hosts(host), cfg["timeout"])
             except RuntimeError as error:
+                log_event("info", "export_offline", host=host, error=str(error), if_offline=cfg["if_offline"])
+                if offline:
+                    return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError,
+                                                        "LaneTag: printer not reached (%s)" % error)
                 return orca.ExecutionResult.success("LaneTag: printer not reached (%s), file unchanged" % error)
             objects = []
             if printer == "u1":
@@ -5398,10 +5476,11 @@ if orca is not None:
                            flags=re.IGNORECASE)
             if printer == "kiln":
                 ok, text, answer = kiln_export_options(ctx.gcode_path, moonraker, objects,
-                                                       settings[EXPORT_CHOICES_KEY], review, title)
+                                                       settings[EXPORT_CHOICES_KEY], review, title,
+                                                       cfg["on_mismatch"], cfg["use_afc"])
             else:
                 ok, text, answer = export_print_options(ctx.gcode_path, moonraker, settings[EXPORT_CHOICES_KEY],
-                                                        review, title, printer)
+                                                        review, title, printer, cfg["on_mismatch"])
             if answer:
                 settings = load_settings()
                 settings[EXPORT_CHOICES_KEY] = answer["choices"]
@@ -5415,32 +5494,42 @@ if orca is not None:
             return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "LaneTag: " + text)
         return orca.ExecutionResult.success("LaneTag: " + text)
 
-    class KilnExport(orca.slicing.SlicingPipelineCapabilityBase):
+    class ExportStep(orca.slicing.SlicingPipelineCapabilityBase):
+        """An export step with its own config (Plugins > the step > Config): see EXPORT_STEP_DEFAULTS."""
+        printer = "u1"
+        defaults = EXPORT_STEP_DEFAULTS
+
+        def get_default_config(self):
+            return dict(self.defaults)
+
+        def execute(self, ctx):
+            try:
+                raw = self.get_config()
+            except Exception:
+                raw = None
+            return run_export(ctx, self.printer, export_step_config(raw, self.defaults))
+
+    class KilnExport(ExportStep):
         """Export step for Kiln OS (Flashforge AD5X): writes the map itself, as Kiln IFS Tool Map does."""
+        printer = "kiln"
+        defaults = KILN_STEP_DEFAULTS
 
         def get_name(self):
             return "LaneTag Kiln export"
 
-        def execute(self, ctx):
-            return run_export(ctx, "kiln")
-
-    class U1Export(orca.slicing.SlicingPipelineCapabilityBase):
+    class U1Export(ExportStep):
         """Export step for the Snapmaker U1."""
+        printer = "u1"
 
         def get_name(self):
             return "LaneTag U1 export"
 
-        def execute(self, ctx):
-            return run_export(ctx, "u1")
-
-    class ZmodExport(orca.slicing.SlicingPipelineCapabilityBase):
+    class ZmodExport(ExportStep):
         """Export step for Zmod printers (Flashforge Creator 5, AD5X), Moonraker or Flashforge host type."""
+        printer = "zmod"
 
         def get_name(self):
             return "LaneTag Zmod export"
-
-        def execute(self, ctx):
-            return run_export(ctx, "zmod")
 
     @orca.plugin
     class LaneTagOrcaSyncPlugin(orca.base):
