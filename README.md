@@ -113,6 +113,13 @@ Then, when you export or send G-code for that printer (printer model "U1", "Crea
 - **Bed leveling** and **Timelapse** on or off;
 - **Auto PA** (U1, Creator 5): only spools with no stored pressure advance (default), every used head, or off. The AD5X measures no pressure advance per head, so its window has no Auto PA and the file gets no `lanetag_auto_pa` line.
 
+<p>
+<img src="docs/screenshots/export-window-heads.png" alt="Export window on the Creator 5: four tools, each with the head picked for it, bed leveling, timelapse and Auto PA" width="420">
+<img src="docs/screenshots/export-window-ad5x.png" alt="Export window on the AD5X: four tools picking IFS slots, bed leveling and timelapse, no Auto PA" width="420">
+</p>
+
+Left: the Creator 5 window; the Snapmaker U1's looks the same. Right: the AD5X window, which picks IFS slots and has no Auto PA. Only slot 1 held filament there, so every tool went to it, and the window flags the shared slot.
+
 **Continue** writes the choices near the top of the file:
 
 ```
@@ -128,6 +135,10 @@ Then, when you export or send G-code for that printer (printer model "U1", "Crea
 
 - **Moonraker host type:** the window reads the lanes from Moonraker at the printer's address. The print starts without Zmod's color window: the file's map picks the heads (AD5X: the IFS slots).
 - **Flashforge host type** (Zmod's `orca_ff` service): the step reads Moonraker on port 7125 at the same address. OrcaSlicer's own Flashforge send dialog still opens after this window, with its own leveling, flow calibration and slot choices. That dialog's slots, bed leveling and Auto PA on/off win on the printer; the file adds timelapse and Auto PA *missing*. To pick in one window, set **Export window** to *Don't show it* so this step writes your last choices without asking.
+
+  <img src="docs/screenshots/flashforge-send-dialog.png" alt="OrcaSlicer's Send G-code dialog for the Flashforge host type: leveling, time-lapse, IFS, flow calibration and one slot per filament" width="420">
+
+  OrcaSlicer's own Flashforge send dialog on the Creator 5. The AD5X gets the same dialog; there it had no **Flow calibration** box.
 - **Use 3MF instead of G-code:** OrcaSlicer runs the step on each plate's G-code before it packs the `.gcode.3mf`. That happens on OrcaSlicer's main thread, where no window can open. The step writes the automatic heads and your last choices, and LaneTag for Klipper reads them from the plate inside the 3MF. A window that doesn't open within 8 seconds does the same.
 
 A file with a `; MD5:` line (Zmod Preprocess adds one; Zmod deletes a file whose checksum fails) gets the checksum of the edited file, so the plugins can run in either order.
