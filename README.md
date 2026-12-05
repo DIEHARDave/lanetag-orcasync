@@ -130,6 +130,8 @@ Then, when you export or send G-code for that printer (printer model "U1", or "C
 - **Flashforge host type** (Zmod's `orca_ff` service): the step reads Moonraker on port 7125 at the same address. OrcaSlicer's own Flashforge send dialog still opens after this window, with its own leveling, flow calibration and slot choices. The file's choices win on the printer. Pick them in one window: set **Export window** to *Don't show it* to write your last choices without this window, or leave OrcaSlicer's dialog as it is.
 - **Use 3MF instead of G-code:** OrcaSlicer runs the step on each plate's G-code before it packs the `.gcode.3mf`. That happens on OrcaSlicer's main thread, where no window can open. The step writes the automatic heads and your last choices, and LaneTag for Klipper reads them from the plate inside the 3MF. A window that doesn't open within 8 seconds does the same.
 
+A file with a `; MD5:` line (Zmod Preprocess adds one; Zmod deletes a file whose checksum fails) gets the checksum of the edited file, so the plugins can run in either order.
+
 Without this plugin, both host types still print: LaneTag for Klipper's `pa_auto_calibrate: missing` alone skips Zmod's Auto PA for spools with a stored value.
 
 ## Diagnostics

@@ -977,6 +977,20 @@ class ExportTest(unittest.TestCase):
         self.assertIsNone(answer)
         self.assertIn("; lanetag_map = 0:1,1:0\n; lanetag_bed_level = 1\n; lanetag_timelapse = 1\n", self.read())
 
+    def test_md5_line_follows_the_edit(self):
+        import hashlib
+        body = EXPORT_GCODE
+        with open(self.path, "w", newline="") as handle:
+            handle.write("; MD5:%s\n" % hashlib.md5(body.encode()).hexdigest() + body)
+        osp.export_print_options(self.path, ExportMoonraker(), None, printer="c5")
+        text = self.read()
+        self.assertIn("; lanetag_auto_pa = missing\n", text)
+        lines = text.splitlines(True)
+        stored = lines[0].split(":", 1)[1].strip()
+        # Zmod's checkMD5.sh: grep -v '^; MD5:' | md5sum
+        rest = "".join(line for line in lines if not line.startswith("; MD5:"))
+        self.assertEqual(stored, hashlib.md5(rest.encode()).hexdigest())
+
     def test_on_gui_thread(self):
         class Ctx:
             output_name = "C:/out/plate.gcode.3mf"

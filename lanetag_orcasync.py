@@ -54,6 +54,7 @@ import struct
 import tempfile
 import threading
 import time
+import hashlib
 import html
 import urllib.error
 import urllib.parse
@@ -1985,6 +1986,23 @@ def write_print_options(lines, option_lines):
     return head[:at] + [line + newline for line in option_lines] + head[at:] + lines[GCODE_HEAD_LINES:]
 
 
+MD5_LINE_RE = re.compile(r"^(;\s*MD5:\s*)[0-9a-fA-F]*")
+
+
+def fix_md5(lines):
+    """A "; MD5:<hex>" line (Zmod Preprocess adds one; Zmod checks it at print start and deletes a file
+    that fails) gets the checksum of the edited file: MD5 of every line but the MD5 lines, as Zmod's
+    checkMD5.sh computes it. Files without one are returned as they are."""
+    if not any(line.startswith("; MD5:") for line in lines[:GCODE_HEAD_LINES]):
+        return lines
+    digest = hashlib.md5()
+    for line in lines:
+        if not line.startswith("; MD5:"):
+            digest.update(line.encode("utf-8"))
+    return [MD5_LINE_RE.sub(lambda m: m.group(1) + digest.hexdigest(), line, count=1)
+            if line.startswith("; MD5:") else line for line in lines]
+
+
 def clean_picks(value, tools):
     """{tool: lane} from the window's {"<tool>": "<lane>"}; only the file's tools, lanes 1-32."""
     picks = {}
@@ -2026,7 +2044,7 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
     choices = export_choices(choices)
     option_lines = print_option_lines(picks, choices)
     with open(path, "w", encoding="utf-8", newline="") as handle:
-        handle.writelines(write_print_options(lines, option_lines))
+        handle.writelines(fix_md5(write_print_options(lines, option_lines)))
     log_event("info", "export", host=moonraker.url, lines=option_lines)
     text = ", ".join("T%d->head %d" % (tool, lane) for tool, lane in sorted(picks.items()))
     note = "" if job["print_setup"] else " (LaneTag for Klipper on the printer does not apply them yet: update it)"
