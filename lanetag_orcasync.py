@@ -1284,7 +1284,25 @@ def preset_snapshot(bundle):
             })
     return dict(printer_info(bundle), candidates=candidates, systems=systems, others=others,
                 folder=folder or "default", slots=list(bundle.current_filament_preset_names()),
-                mixed=mixed_flags(bundle))
+                mixed=mixed_flags(bundle), slot_types=slot_values(bundle, "filament_type"),
+                slot_colors=slot_values(bundle, "filament_colour"))
+
+
+def slot_values(bundle, key):
+    """A per-slot setting of the plate as a list of strings, one per slot ([] when unreadable). UI thread."""
+    try:
+        raw = bundle.full_config_value(key)
+    except Exception:  # an OrcaSlicer whose plugin API predates full_config_value
+        return []
+    return split_values(raw)
+
+
+def split_values(raw):
+    """'"PLA";"PETG"' or '#FF0000;#00FF00' -> ['PLA', 'PETG'] / ['#FF0000', '#00FF00']."""
+    text = str(raw or "").strip()
+    if not text:
+        return []
+    return [part.strip().strip('"') for part in text.split(";")]
 
 
 def mixed_flags(bundle):
@@ -1423,6 +1441,48 @@ def spool_stock(spool, low_percent=LOW_STOCK_DEFAULT):
             "low": percent is not None and percent < low_percent}
 
 
+def spool_preset(moonraker, snap, spool_id):
+    """The preset for a Spoolman spool, as Sync slots picks it: {"spool", "filament", "spool_name",
+    "cand" (None when there is none), "how", "status" (why there is none)}."""
+    spool = moonraker.spoolman("/v1/spool/%d" % spool_id) or {}
+    fil = spool.get("filament") or {}
+    vendor = ((fil.get("vendor") or {}).get("name") or "")
+    found = {"spool": spool, "filament": fil, "cand": None, "how": "", "status": "",
+             "spool_name": " ".join(p for p in (vendor, fil.get("name") or "") if p)}
+    named = decode_extra((spool.get("extra") or {}).get("orca_preset")) or \
+        decode_extra((fil.get("extra") or {}).get("orca_preset"))
+    if named:
+        try:
+            cand = find_named_preset(named, snap["candidates"])
+        except ValueError as error:
+            found["status"] = str(error)
+            return found
+        if cand is None:
+            found["status"] = 'orca_preset "%s" is not a compatible preset' % named
+            return found
+        found.update(cand=cand, how="orca_preset")
+        return found
+    cand = match_preset(spool_keys(vendor, fil.get("material"), fil.get("name")), snap["candidates"],
+                        fil.get("name") or "")
+    how = "name match"
+    mapped = None if cand else material_map_preset(snap.get("material_map"), vendor, fil.get("material"))
+    if mapped:
+        try:
+            cand = find_named_preset(mapped, snap["candidates"])
+        except ValueError as error:
+            found["status"] = "Material map: %s" % error
+            return found
+        if cand is None:
+            found["status"] = 'Material map: "%s" is not a compatible preset' % mapped
+            return found
+        how = "material map"
+    if cand is None:
+        found["status"] = "No matching preset; see Create missing presets or the material map"
+        return found
+    found.update(cand=cand, how=how)
+    return found
+
+
 def sync_slots(moonraker, snap, keep=None, only=None):
     """Select a preset per lane; returns one report row per lane.
 
@@ -1447,41 +1507,13 @@ def sync_slots(moonraker, snap, keep=None, only=None):
         if spool_id is None:
             row["status"] = "No Spoolman spool in this lane" if lane_material else "Empty lane"
             continue
-        spool = moonraker.spoolman("/v1/spool/%d" % spool_id) or {}
-        fil = spool.get("filament") or {}
-        vendor = ((fil.get("vendor") or {}).get("name") or "")
-        row["spool_name"] = " ".join(p for p in (vendor, fil.get("name") or "") if p)
+        found = spool_preset(moonraker, snap, spool_id)
+        spool, fil, cand, how = found["spool"], found["filament"], found["cand"], found["how"]
+        row["spool_name"] = found["spool_name"]
         row.update(spool_stock(spool, snap.get("low_stock", LOW_STOCK_DEFAULT)))
-        named = decode_extra((spool.get("extra") or {}).get("orca_preset")) or \
-            decode_extra((fil.get("extra") or {}).get("orca_preset"))
-        if named:
-            try:
-                cand = find_named_preset(named, snap["candidates"])
-            except ValueError as error:
-                row["status"] = str(error)
-                continue
-            if cand is None:
-                row["status"] = 'orca_preset "%s" is not a compatible preset' % named
-                continue
-            how = "orca_preset"
-        else:
-            cand = match_preset(spool_keys(vendor, fil.get("material"), fil.get("name")), snap["candidates"],
-                                fil.get("name") or "")
-            how = "name match"
-            mapped = None if cand else material_map_preset(snap.get("material_map"), vendor, fil.get("material"))
-            if mapped:
-                try:
-                    cand = find_named_preset(mapped, snap["candidates"])
-                except ValueError as error:
-                    row["status"] = "Material map: %s" % error
-                    continue
-                if cand is None:
-                    row["status"] = 'Material map: "%s" is not a compatible preset' % mapped
-                    continue
-                how = "material map"
-            if cand is None:
-                row["status"] = "No matching preset; see Create missing presets or the material map"
-                continue
+        if cand is None:
+            row["status"] = found["status"]
+            continue
         row["preset"] = cand["base"]
         if lane_slot > len(physical):
             if len(physical) < len(slots):
@@ -1520,6 +1552,162 @@ def sync_slot(row, slot, slots, cand, how, fil, lane_color, pa, keep):
     # Selecting a preset gives the slot that preset's default color; put the spool's back.
     if set_slot_color(slot, lane_color or normalize_color(fil.get("color_hex"))):
         row["status"] += ", color set"
+
+
+# Map plate to lanes. The plate's slots keep their colors: each slot is matched to the lane that
+# holds its filament, by the same rule as Zmod Preprocess's print window (material, then color),
+# so the picks shown here are the ones that window starts from at export.
+
+FAR_COLOR = 150  # redmean RGB distance above which two colors count as different
+
+
+def _rgb(text):
+    color = normalize_color(text)
+    if not color:
+        return None
+    value = int(color[1:], 16)
+    return (value >> 16 & 0xff, value >> 8 & 0xff, value & 0xff)
+
+
+def color_gap(a, b):
+    """Redmean distance of two '#RRGGBB' colors; None when either is unknown."""
+    a, b = _rgb(a), _rgb(b)
+    if a is None or b is None:
+        return None
+    mean = (a[0] + b[0]) / 2.0
+    dr, dg, db = a[0] - b[0], a[1] - b[1], a[2] - b[2]
+    return ((2 + mean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - mean) / 256) * db * db) ** 0.5
+
+
+def base_material(name):
+    """'PLA-CF' and 'PLA+' are kinds of PLA, 'PETG-HF' of PETG."""
+    name = (name or "").strip().upper()
+    for sep in "-+ _":
+        name = name.split(sep, 1)[0]
+    return name
+
+
+def material_fit(want, have):
+    """0 same material, 1 same base material, 2 lane material unknown, 3 different."""
+    want, have = (want or "").strip().upper(), (have or "").strip().upper()
+    if not have:
+        return 2
+    if not want or want == have:
+        return 0
+    if base_material(want) == base_material(have):
+        return 1
+    return 3
+
+
+def match_note(fit, gap):
+    """How well a lane fits a slot, for the map table."""
+    material = ("same material", "same material family", "lane material unknown", "DIFFERENT material")[fit]
+    if gap is None:
+        return material + ", color unknown"
+    return "%s, %s color" % (material, "far" if gap > FAR_COLOR else "close" if gap > 40 else "same")
+
+
+def plan_map(slots, lanes):
+    """Slot -> lane picks. slots: [{"slot", "type", "color", ...}], lanes: [{"lane", "material", "color",
+    "loaded", ...}]. For each slot the loaded lane whose material fits best, then the nearest color; a close
+    color of the same base material beats a far color of the exact material, and the slot's own lane wins
+    a tie. Returns the slot dicts with "lane" (None: no loaded lane), "note" and "warn" added."""
+    rows = []
+    for slot in slots:
+        best = None
+        for lane in lanes:
+            if not lane.get("loaded"):
+                continue
+            fit = material_fit(slot.get("type"), lane.get("material"))
+            gap = color_gap(slot.get("color"), lane.get("color"))
+            key = (0 if fit <= 1 else fit, gap is not None and gap > FAR_COLOR, fit,
+                   gap if gap is not None else 1000.0, lane["lane"] != slot["slot"])
+            if best is None or key < best[0]:
+                best = (key, lane, fit, gap)
+        row = dict(slot, lane=None, note="No loaded lane", warn=True)
+        if best is not None:
+            _key, lane, fit, gap = best
+            row.update(lane=lane["lane"], note=match_note(fit, gap),
+                       warn=fit == 3 or (gap is not None and gap > FAR_COLOR))
+        rows.append(row)
+    return rows
+
+
+def plate_slots(snap):
+    """The plate's physical slots: [{"slot", "preset", "type", "color"}] (1-based slot numbers)."""
+    slots, types, colors = snap["slots"], snap.get("slot_types") or [], snap.get("slot_colors") or []
+    return [{"slot": n, "preset": base_name(slots[n - 1]),
+             "type": types[n - 1] if n - 1 < len(types) else "",
+             "color": normalize_color(colors[n - 1]) if n - 1 < len(colors) else ""}
+            for n in physical_slots(slots, snap.get("mixed") or [])]
+
+
+def printer_lanes(moonraker, snap):
+    """The printer's lanes for the map: [{"lane", "spool", "spool_name", "material", "color", "loaded",
+    "preset", "status"}]. The spool's filament material and color win over the lane's own."""
+    lanes = []
+    for number, spool_id, material, color in lanes_from_lane_data(moonraker.lane_data()):
+        lane = {"lane": number, "spool": spool_id, "spool_name": "", "material": material, "color": color,
+                "loaded": bool(spool_id or material), "preset": "", "status": ""}
+        if spool_id is not None:
+            found = spool_preset(moonraker, snap, spool_id)
+            fil = found["filament"]
+            lane.update(spool_name=found["spool_name"], material=fil.get("material") or material,
+                        color=normalize_color(fil.get("color_hex")) or color, status=found["status"],
+                        preset=found["cand"]["base"] if found["cand"] else "")
+        lanes.append(lane)
+    return lanes
+
+
+def map_plate(moonraker, snap):
+    """{"map_rows", "map_lanes"} for the Map plate to lanes table; changes nothing."""
+    lanes = printer_lanes(moonraker, snap)
+    return {"map_rows": plan_map(plate_slots(snap), lanes), "map_lanes": lanes}
+
+
+def apply_map_presets(moonraker, snap, picks):
+    """Give each picked slot the preset of the spool in its lane (and that printer's pressure advance),
+    and put the plate's color back. picks: [{"slot", "lane"}]. Returns the map rows with "status"."""
+    if "pa_saved_key" in snap:
+        resolve_pa(moonraker, snap)
+    field = snap.get("pa_field") or ""
+    lanes = {lane[0]: lane for lane in lanes_from_lane_data(moonraker.lane_data())}
+    plate = {row["slot"]: row for row in plate_slots(snap)}
+    rows = []
+    for pick in picks:
+        try:
+            slot, lane_number = int(pick.get("slot")), int(pick.get("lane"))
+        except (TypeError, ValueError):
+            continue
+        if slot not in plate:
+            continue
+        row = dict(plate[slot], lane=lane_number, status="")
+        rows.append(row)
+        lane = lanes.get(lane_number)
+        if lane is None or lane[1] is None:
+            row["status"] = "Lane %d has no Spoolman spool: preset kept" % lane_number
+            continue
+        found = spool_preset(moonraker, snap, lane[1])
+        row["spool_name"] = found["spool_name"]
+        if found["cand"] is None:
+            row["status"] = found["status"] + ": preset kept"
+            continue
+        cand, pa = found["cand"], slot_pa_changes(found["filament"], field)
+        pa_note = ", PA %s" % pa["pressure_advance"] if pa else ""
+        try:
+            if snap["slots"][slot - 1] == cand["name"]:
+                note = check_update(update_slot(slot, None, pa), slot, None, pa) if pa else ""
+                row["status"] = "Already %s%s%s" % (cand["base"], pa_note, note)
+            else:
+                note = check_update(update_slot(slot, cand["name"], pa), slot, cand["name"], pa)
+                row["status"] = "Selected %s%s%s" % (cand["base"], pa_note, note)
+        except Exception as error:  # OrcaSlicer refused this slot; the others still go
+            row["status"] = "OrcaSlicer refused: %s" % error
+            continue
+        # Selecting a preset gives the slot that preset's default color: the plate's color goes back.
+        if row["color"] and set_slot_color(slot, row["color"]):
+            row["status"] += ", plate color kept"
+    return rows
 
 
 ID_FIELD = "orca_filament_id"
@@ -1731,6 +1919,11 @@ button:disabled { opacity: .5; cursor: default; }
 textarea { width: 100%; box-sizing: border-box; font: 12px monospace; color: inherit; background: transparent;
   border: 1px solid var(--line); border-radius: 4px; padding: 4px; }
 .low { color: #d13c32; font-weight: 600; }
+.chip { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--line);
+        vertical-align: -2px; margin-right: 5px; }
+select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px;
+         padding: 2px 4px; }
+select option { color: CanvasText; background: Canvas; }
 .edit { padding: 0 4px; margin-left: 4px; font-size: 11px; }
 input[type=text] { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line);
                    border-radius: 6px; min-width: 150px; width: 100%; padding: 3px 6px; }
@@ -1766,6 +1959,16 @@ in the printer preset. Run OrcaSlicer's own Sync first when the number of lanes 
   <label>Warn below <input type="text" id="lowStock" style="width:40px;min-width:0"> % left</label></div>
 <table id="syncTable" hidden><thead><tr><th>Slot</th><th>Spool</th><th>Left</th><th>Preset</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="syncStatus"></div>
+
+<h2>Map plate to lanes</h2>
+<p class="note">Plate ready, but its colors don't match the lanes? Untick both boxes above, so nothing changes the
+slots. At export, Zmod Preprocess or Kiln IFS Tool Map sends each tool to the lane that holds its filament.
+Map plate to lanes shows those picks here and changes nothing. Apply presets, keep colors then gives each slot
+the preset of the spool in its lane, keeping the plate's color, so the print uses that spool's settings.</p>
+<div class="row"><button id="mapPlate">Map plate to lanes</button>
+  <button id="mapApply" disabled>Apply presets, keep colors</button></div>
+<table id="mapTable" hidden><thead><tr><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
+<div class="status" id="plateMapStatus"></div>
 
 <h2>Material map</h2>
 <p class="note">For spools with no orca_preset field and no preset matching their name: one line per material,
@@ -1858,12 +2061,13 @@ when you report a problem.</p>
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Each command reports in its own section.
-const SECTION = {sync: 'syncStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
+const SECTION = {sync: 'syncStatus', map_plate: 'plateMapStatus', map_apply: 'plateMapStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
                  settings_scan: 'settingsStatus', settings_apply: 'settingsStatus', pa_read: 'paStatus', pa_write: 'paStatus'};
 let missing = [], ids = [], settingsRows = [], settingsDir = '', paRows = [], busy = false, last = 'sync';
 function setBusy(value) {
   busy = value;
-  ['sync', 'scan', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
+  ['sync', 'mapPlate', 'scan', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
+  $('mapApply').disabled = value || !mapRows.some(r => r.lane != null);
   $('paWrite').disabled = value || !paRows.some(r => r.filament_id != null);
   $('applySettings').disabled = value || !settingsRows.some(settingsChanges);
   $('create').disabled = value || !missing.length;
@@ -1876,6 +2080,8 @@ function send(command, extra) {
   orca.postMessage(Object.assign({command}, extra || {}));
 }
 $('sync').onclick = () => send('sync');
+$('mapPlate').onclick = () => send('map_plate');
+$('mapApply').onclick = () => send('map_apply', {picks: mapRows.filter(r => r.lane != null).map(r => ({slot: r.slot, lane: r.lane}))});
 $('auto').onchange = () => orca.postMessage({command: 'save_auto', auto: $('auto').checked});
 $('autoApply').onchange = () => orca.postMessage({command: 'save_auto_apply', value: $('autoApply').checked});
 $('lowStock').onchange = () => orca.postMessage({command: 'save_low_stock', value: $('lowStock').value});
@@ -1983,7 +2189,35 @@ $('writeIds').onclick = () => {
   });
   if (items.length) send('write_ids', {items});
 };
-let syncRows = [];
+let syncRows = [], mapRows = [], mapLanes = [];
+const chip = c => c ? '<span class="chip" style="background:' + esc(c) + '"></span>' : '';
+function laneLabel(l) { return 'Lane ' + l.lane + (l.loaded ? ' · ' + (l.material || '?') : ' · empty'); }
+// One row per plate slot; the lane is a dropdown, so a pick can be changed before Apply.
+function renderMap(rows, lanes, results) {
+  if (rows) mapRows = rows;
+  if (lanes) mapLanes = lanes;
+  const done = {};
+  (results || []).forEach(r => done[r.slot] = r.status);
+  $('mapTable').hidden = false;
+  $('mapTable').tBodies[0].innerHTML = mapRows.map(r => {
+    const lane = mapLanes.find(l => l.lane === r.lane);
+    const options = '<option value="">—</option>' + mapLanes.map(l => '<option value="' + l.lane + '"' +
+      (l.lane === r.lane ? ' selected' : '') + '>' + esc(laneLabel(l)) + '</option>').join('');
+    const spool = lane ? chip(lane.color) + esc(lane.spool_name || (lane.spool ? '#' + lane.spool : lane.material || '—')) +
+      (lane.preset ? '<div class="dim">' + esc(lane.preset) + '</div>' : lane.status ? '<div class="dim">' + esc(lane.status) + '</div>' : '') : '—';
+    const note = done[r.slot] !== undefined ? esc(done[r.slot]) : '<span' + (r.warn ? ' class="low"' : '') + '>' + esc(r.note) + '</span>';
+    return '<tr><td>' + r.slot + '</td><td>' + chip(r.color) + esc(r.type || '?') + '<div class="dim">' + esc(r.preset) +
+      '</div></td><td><select data-slot="' + r.slot + '">' + options + '</select></td><td>' + spool + '</td><td>' + note + '</td></tr>';
+  }).join('') || '<tr><td colspan="5" class="dim">No filament slots</td></tr>';
+  $('mapApply').disabled = busy || !mapRows.some(r => r.lane != null);
+}
+$('mapTable').onchange = e => {
+  const sel = e.target.closest('select');
+  if (!sel) return;
+  const r = mapRows.find(x => String(x.slot) === sel.dataset.slot);
+  if (r) { r.lane = sel.value === '' ? null : Number(sel.value); r.note = 'picked by hand'; r.warn = false; }
+  renderMap();
+};
 function stockCell(r) {
   if (r.remaining == null) return '<span class="dim">—</span>';
   return '<span' + (r.low ? ' class="low"' : '') + '>' + r.remaining + ' g' + (r.percent != null ? ' (' + r.percent + '%)' : '') +
@@ -2078,6 +2312,8 @@ orca.onMessage(m => {
   }
   if (!m.done && !m.error) return;
   if (m.sync) renderSync(m.sync);
+  if (m.map_rows) renderMap(m.map_rows, m.map_lanes);
+  if (m.map_applied) renderMap(null, null, m.map_applied);
   if (m.stock) {
     syncRows.forEach(r => { if (r.spool === m.stock.spool) Object.assign(r, m.stock); });
     renderSync(syncRows);
@@ -3589,6 +3825,22 @@ def run_command(worker, command, message, snap):
             changed = sum(r["status"].startswith("Selected") for r in rows)
             log_event("info", "sync", host=snap.get("print_host"), rows=sync_summary(rows))
             return {"sync": rows, "message": "%d slot(s) changed from %s." % (changed, moonraker.url)}
+        if command == "map_plate":
+            reply = map_plate(moonraker, snap)
+            warn = sum(r["warn"] for r in reply["map_rows"])
+            reply["message"] = "%d slot(s) matched to lanes%s. Nothing changed yet." % (
+                len(reply["map_rows"]), "; %d need a look" % warn if warn else "")
+            return reply
+        if command == "map_apply":
+            worker.syncing = True
+            try:
+                rows = apply_map_presets(moonraker, snap, message.get("picks") or [])
+            finally:
+                worker.syncing = False
+            changed = sum(r["status"].startswith("Selected") for r in rows)
+            log_event("info", "map_apply", host=snap.get("print_host"),
+                      rows=["%s<-lane %s: %s" % (r["slot"], r["lane"], r["status"]) for r in rows])
+            return {"map_applied": rows, "message": "%d slot(s) got their lane's preset; plate colors kept." % changed}
         if command == "set_remaining":
             spool_id, grams = int(message.get("spool")), float(str(message.get("grams")).replace(",", "."))
             if not 0 <= grams < 100000:
@@ -3827,7 +4079,7 @@ def spoolman_test(base):
 WORKER = Worker()
 AFTER_SYNC = AfterOrcaSync(WORKER)
 AUTO_APPLY = AutoApply(WORKER)
-JOB_COMMANDS = ("sync", "set_remaining", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
+JOB_COMMANDS = ("sync", "map_plate", "map_apply", "set_remaining", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
                 "pa_read", "pa_write", "pa_link")
 PA_COMMANDS = ("pa_read", "pa_write", "pa_link")
 SETTINGS_COMMANDS = ("settings_scan", "settings_apply")

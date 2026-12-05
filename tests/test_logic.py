@@ -769,6 +769,89 @@ class PrinterPaTest(unittest.TestCase):
                          ("", "", "", False))
 
 
+class MapMoonraker:
+    """Lane 1 white PLA (Sunlu PLA+ 2.0), lane 2 red PETG (no preset), lane 3 empty, lane 4 black PLA-CF."""
+    SPOOLS = {"3": {"name": "PLA+ 2.0 White", "material": "PLA", "color_hex": "ffffff", "extra": {"pa_c5": "0.03"}},
+              "7": {"name": "PETG Red", "material": "PETG", "color_hex": "D01010", "extra": {}},
+              "9": {"name": "PLA-CF Black", "material": "PLA-CF", "color_hex": "111111", "extra": {}}}
+
+    def lane_data(self):
+        return {"T0": {"lane": "0", "spool_id": 3, "material": "PLA", "color": "#FFFFFF"},
+                "T1": {"lane": "1", "spool_id": 7, "material": "PETG", "color": "#D01010"},
+                "T2": {"lane": "2", "spool_id": None, "material": "", "color": ""},
+                "T3": {"lane": "3", "spool_id": 9, "material": "PLA-CF", "color": "#111111"}}
+
+    def spoolman(self, path, *args, **kwargs):
+        fil = self.SPOOLS[path.rsplit("/", 1)[1]]
+        return {"filament": dict(fil, vendor={"name": "Sunlu"})}
+
+
+class MapPlateTest(unittest.TestCase):
+    def test_split_values(self):
+        self.assertEqual(osp.split_values('"PLA";"PETG"'), ["PLA", "PETG"])
+        self.assertEqual(osp.split_values("#FF0000;#00FF00"), ["#FF0000", "#00FF00"])
+        self.assertEqual(osp.split_values(None), [])
+
+    def test_material_fit(self):
+        self.assertEqual(osp.material_fit("PLA", "PLA"), 0)
+        self.assertEqual(osp.material_fit("PLA", "PLA-CF"), 1)
+        self.assertEqual(osp.material_fit("PLA", ""), 2)
+        self.assertEqual(osp.material_fit("PLA", "PETG"), 3)
+
+    def test_plan_by_material_then_color(self):
+        slots = [{"slot": 1, "type": "PETG", "color": "#FF0000"},   # red PETG plate slot
+                 {"slot": 2, "type": "PLA", "color": "#000000"},    # black PLA: lane 4 PLA-CF black beats white PLA
+                 {"slot": 3, "type": "PLA", "color": "#FAFAFA"},    # white PLA
+                 {"slot": 4, "type": "ABS", "color": "#00FF00"}]    # nothing fits
+        lanes = osp.printer_lanes(MapMoonraker(), {"candidates": CANDIDATES})
+        rows = osp.plan_map(slots, lanes)
+        self.assertEqual([r["lane"] for r in rows[:3]], [2, 4, 1])
+        self.assertFalse(rows[0]["warn"])
+        self.assertIn("same material family", rows[1]["note"])
+        self.assertTrue(rows[3]["warn"])
+        self.assertIn("DIFFERENT", rows[3]["note"])
+
+    def test_empty_lane_is_never_picked(self):
+        lanes = [{"lane": 1, "material": "", "color": "", "loaded": False}]
+        rows = osp.plan_map([{"slot": 1, "type": "PLA", "color": "#FFFFFF"}], lanes)
+        self.assertIsNone(rows[0]["lane"])
+        self.assertTrue(rows[0]["warn"])
+
+    def test_own_lane_wins_a_tie(self):
+        lanes = [{"lane": n, "material": "PLA", "color": "#FFFFFF", "loaded": True} for n in (1, 2)]
+        rows = osp.plan_map([{"slot": 2, "type": "PLA", "color": "#FFFFFF"}], lanes)
+        self.assertEqual(rows[0]["lane"], 2)
+
+    def test_map_plate_reads_plate_slots(self):
+        snap = {"slots": ["Generic PETG", "Generic PLA", "Mix"], "mixed": [False, False, True],
+                "slot_types": ["PETG", "PLA", "PLA"], "slot_colors": ["#FF0000", "#000000", "#777777"],
+                "candidates": CANDIDATES}
+        reply = osp.map_plate(MapMoonraker(), snap)
+        self.assertEqual([(r["slot"], r["lane"]) for r in reply["map_rows"]], [(1, 2), (2, 4)])
+        self.assertEqual(reply["map_lanes"][0]["preset"], "Sunlu PLA+ 2.0")
+        self.assertFalse(reply["map_lanes"][2]["loaded"])
+        self.assertIn("No matching preset", reply["map_lanes"][1]["status"])
+
+    def test_apply_keeps_plate_color(self):
+        calls, colors = [], []
+        old = osp.update_slot, osp.set_slot_color
+        osp.update_slot = lambda slot, name, changes: calls.append((slot, name, changes))
+        osp.set_slot_color = lambda slot, color: colors.append((slot, color)) or True
+        try:
+            snap = {"slots": ["Generic PLA", "Generic PETG"], "slot_types": ["PLA", "PETG"],
+                    "slot_colors": ["#000000", "#FF0000"], "candidates": CANDIDATES, "pa_field": "pa_c5"}
+            rows = osp.apply_map_presets(MapMoonraker(), snap, [{"slot": 1, "lane": 1}, {"slot": 2, "lane": 2},
+                                                                {"slot": 9, "lane": 1}])
+        finally:
+            osp.update_slot, osp.set_slot_color = old
+        self.assertEqual(calls, [(1, "Sunlu PLA+ 2.0", {"enable_pressure_advance": "1", "pressure_advance": "0.03"})])
+        self.assertEqual(colors, [(1, "#000000")])  # the plate's black, not the white spool's
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(rows[0]["status"].startswith("Selected Sunlu PLA+ 2.0, PA 0.03"))
+        self.assertIn("plate color kept", rows[0]["status"])
+        self.assertIn("preset kept", rows[1]["status"])
+
+
 class SpoolmanOverrideTest(unittest.TestCase):
     def tearDown(self):
         osp._spoolman_override = ""
