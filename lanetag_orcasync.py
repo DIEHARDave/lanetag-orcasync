@@ -69,6 +69,9 @@ except ImportError:  # unit tests and plain Python
 
 BUNDLE_ID = "spoolman"
 BUNDLE_NAME = "LaneTag Presets"  # shown in OrcaSlicer's preset lists; the id stays "spoolman"
+# Created presets are named "LT-<name>": save your own copy as "<name>" (drop the prefix) and it wins over
+# the template, which Remove replaced templates then deletes. Matching ignores the prefix.
+LT_PREFIX = "LT-"
 PLUGIN_VERSION = "0.5.0"
 HTTP_TIMEOUT = 5
 
@@ -107,6 +110,11 @@ def base_name(name, bundle_id=""):
         else:
             name = name.rsplit("/", 1)[-1]
     return name.split(" @", 1)[0].strip()
+
+
+def strip_lt(name):
+    """A LaneTag template's name without its "LT-" prefix."""
+    return name[len(LT_PREFIX):].lstrip() if name[:len(LT_PREFIX)].upper() == LT_PREFIX else name
 
 
 def _is_word_prefix(text, prefix):
@@ -152,7 +160,7 @@ def find_named_preset(name, candidates):
     for cand in candidates:
         if cand["name"] == name:
             return cand
-    named = [c for c in candidates if c["base"].casefold() == base_name(name).casefold()]
+    named = [c for c in candidates if c["base"].casefold() == strip_lt(base_name(name)).casefold()]
     if not named:
         return None
     best = min(c["rank"] for c in named)
@@ -244,7 +252,7 @@ def missing_presets(filaments, candidates, systems):
             continue
         if match_preset(spool_keys(vendor, material, name), candidates, name):
             continue
-        preset_name = " ".join(p for p in (vendor, propose_line(name, material)) if p)
+        preset_name = LT_PREFIX + " ".join(p for p in (vendor, propose_line(name, material)) if p)
         group = groups.setdefault(preset_name.casefold(), {
             "name": preset_name, "vendor": vendor, "material": material, "filaments": []})
         group["filaments"].append(fil)
@@ -575,7 +583,7 @@ def plan_filament_ids(filaments, candidates, systems, others):
         if cand is None:
             row["status"] = 'orca_preset "%s" is not a compatible preset' % named if named else "No matching preset"
             continue
-        row["preset"] = cand["base"]
+        row["preset"] = cand.get("label", cand["base"])
         filament_id = preset_filament_id(cand["name"], systems, others)
         if not usable_filament_id(filament_id):
             row["status"] = "Preset has no OrcaSlicer filament id" if not filament_id else \
@@ -818,7 +826,7 @@ def plan_push(filaments, candidates, own_by_preset, pa=None):
             if not same_setting(kind, own[key], have):
                 native[field] = own[key]
                 changes.append(key)
-        rows.append({"id": fil.get("id"), "filament": filament_label(fil), "preset": cand["base"],
+        rows.append({"id": fil.get("id"), "filament": filament_label(fil), "preset": cand.get("label", cand["base"]),
                      "preset_name": cand["name"], "extra": extra, "native": native, "changes": changes})
     return sorted(rows, key=lambda r: (r["preset"].casefold(), r["filament"].casefold()))
 
@@ -1380,9 +1388,12 @@ def preset_snapshot(bundle):
             if "user" in parts and parts.index("user") + 1 < len(parts):
                 folder = parts[parts.index("user") + 1]
         rank = RANK_SYSTEM if preset.is_system else RANK_BUNDLE if preset.bundle_id else RANK_USER
-        base = base_name(preset.name, preset.bundle_id)
+        label = base_name(preset.name, preset.bundle_id)
+        base = strip_lt(label) if rank == RANK_BUNDLE else label  # an "LT-" template matches as its name
+        if not preset.is_system:
+            others[preset.name].update(rank=rank, base=base, label=label)
         if preset.is_compatible and preset.is_visible:
-            candidates.append({"name": preset.name, "base": base, "rank": rank})
+            candidates.append({"name": preset.name, "base": base, "label": label, "rank": rank})
         if preset.is_system:
             systems.append({
                 "name": preset.name, "base": base,
@@ -1628,7 +1639,7 @@ def sync_slots(moonraker, snap, keep=None, only=None):
         if cand is None:
             row["status"] = found["status"]
             continue
-        row["preset"] = cand["base"]
+        row["preset"] = cand.get("label", cand["base"])
         if lane_slot > len(physical):
             if len(physical) < len(slots):
                 row["status"] = ("Orca has only %d filament slots besides its %d mixed-color slots; run Orca's"
@@ -1769,9 +1780,10 @@ def printer_lanes(moonraker, snap):
         if spool_id is not None:
             found = spool_preset(moonraker, snap, spool_id)
             fil = found["filament"]
+            lane.update(spool_stock(found["spool"], snap.get("low_stock", LOW_STOCK_DEFAULT)))
             lane.update(spool_name=found["spool_name"], material=fil.get("material") or material,
                         color=normalize_color(fil.get("color_hex")) or color, status=found["status"],
-                        preset=found["cand"]["base"] if found["cand"] else "")
+                        preset=found["cand"].get("label", found["cand"]["base"]) if found["cand"] else "")
         lanes.append(lane)
     return lanes
 
@@ -1825,10 +1837,10 @@ def apply_map_presets(moonraker, snap, picks):
         try:
             if snap["slots"][slot - 1] == cand["name"]:
                 note = check_update(update_slot(slot, None, pa), slot, None, pa) if pa else ""
-                row["status"] = "Already %s%s%s" % (cand["base"], pa_note, note)
+                row["status"] = "Already %s%s%s" % (cand.get("label", cand["base"]), pa_note, note)
             else:
                 note = check_update(update_slot(slot, cand["name"], pa), slot, cand["name"], pa)
-                row["status"] = "Selected %s%s%s" % (cand["base"], pa_note, note)
+                row["status"] = "Selected %s%s%s" % (cand.get("label", cand["base"]), pa_note, note)
         except Exception as error:  # OrcaSlicer refused this slot; the others still go
             row["status"] = "OrcaSlicer refused: %s" % error
             continue
@@ -2955,13 +2967,49 @@ def create_presets(items, snap):
             raise ValueError('"%s" is not a usable preset name' % name)
         if not item.get("parent"):
             raise ValueError('No built-in preset to inherit for "%s"' % name)
-        if name.casefold() in taken:
-            raise ValueError('A preset named "%s" already exists' % name)
+        if name.casefold() in taken or strip_lt(name).casefold() in taken:
+            raise ValueError('A preset named "%s" already exists' % strip_lt(name))
         _write_json_atomic(os.path.join(bundle_dir, "filament", name + ".json"), preset_json(dict(item, name=name)))
         created.append(name)
     write_bundle_metadata(bundle_dir)
     orca.host.preset.bundles.reload_local(BUNDLE_ID)
     return created
+
+
+def replaced_templates(snap):
+    """LaneTag Presets templates that one of your own presets replaces: same name without "LT-" (any
+    printer). A template a preset inherits from is kept. [{"name", "label", "replaced_by", "file"}]"""
+    own = {}
+    for name, item in snap["others"].items():
+        if item.get("rank") == RANK_USER:
+            own.setdefault(item["base"].casefold(), item["label"])
+    inherited = {str(item.get("inherits") or "") for item in snap["others"].values()}
+    bundle_dir = os.path.normcase(os.path.abspath(os.path.join(_data_dir(), "user", snap["folder"], "_local",
+                                                               BUNDLE_ID)))
+    rows, seen = [], set()
+    for name, item in sorted(snap["others"].items()):
+        if item.get("rank") != RANK_BUNDLE or not item.get("file") or name in seen:
+            continue
+        mine = own.get(item["base"].casefold())
+        path = os.path.normcase(os.path.abspath(item["file"]))
+        if not mine or name in inherited or not path.startswith(bundle_dir + os.sep):
+            continue
+        seen.add(name)
+        rows.append({"name": name, "label": item["label"], "replaced_by": mine, "file": item["file"]})
+    return rows
+
+
+def delete_templates(snap, names):
+    """Delete the chosen replaced templates' files and reload the bundle; returns the deleted labels."""
+    wanted = set(names or [])
+    deleted = []
+    for row in replaced_templates(snap):
+        if row["name"] in wanted:
+            os.remove(row["file"])
+            deleted.append(row["label"])
+    if deleted and orca is not None:
+        orca.host.preset.bundles.reload_local(BUNDLE_ID)
+    return deleted
 
 
 def write_bundle_metadata(bundle_dir):
@@ -3010,7 +3058,14 @@ select option { color: CanvasText; background: Canvas; }
 input[type=text] { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line);
                    border-radius: 6px; min-width: 150px; width: 100%; padding: 3px 6px; }
 .note { opacity: .7; font-size: 12px; margin: 2px 0 8px; }
-#printer { opacity: .75; font-size: 12px; overflow-wrap: anywhere; }
+#printer { overflow-wrap: anywhere; }
+.top { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 4px 0 6px; }
+.top .row { margin: 3px 0; }
+.mat { flex-wrap: nowrap; }
+.mat select { width: 150px; flex: none; }
+.mat input[type=text] { flex: 1; }
+.mat button { flex: none; }
+button.minor { background: transparent; color: inherit; border-color: var(--line); }
 table { width: 100%; border-collapse: collapse; margin-top: 6px; }
 th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-weight: 600; font-size: 12px; opacity: .8; }
@@ -3029,57 +3084,66 @@ th { font-weight: 600; font-size: 12px; opacity: .8; }
 .fam [id$="-word-lane"] { fill: var(--orca-fg, #243241); }
 </style></head><body>
 <div class="logo"><!--LOGO--></div>
-<h2>Sync</h2>
-<div id="printer">…</div>
-<p class="note">Puts your preset for each lane's Spoolman spool into its filament slot, for the printer selected
-in the printer preset. Run OrcaSlicer's own Sync first when the number of lanes changes.</p>
+<div class="top">
+<div class="row"><b>Printer</b> <span id="printer">…</span></div>
+<div class="row dim">The printer selected in OrcaSlicer, and the address in its printer preset's connection settings.
+Every section below works on this printer.</div>
+<div class="row"><label>Low spool warning: below <input type="text" id="lowStock" style="width:40px;min-width:0"> % left</label>
+  <span class="dim">marks spools in Direct Sync and Plate presets Sync</span></div>
+</div>
+
+<h2>Direct Sync</h2>
+<p class="note">The simplest sync, like an AMS Sync button: puts your preset for each lane's Spoolman spool into
+its filament slot. Run OrcaSlicer's own Sync first when the number of lanes changes. Both boxes are off until you
+tick them.</p>
 <label class="row"><input type="checkbox" id="auto"> Also do this after OrcaSlicer's Sync, in the slots it filled
   with your preset's built-in parent (click OrcaSlicer's Sync twice to get the lane colors back)</label>
 <label class="row"><input type="checkbox" id="autoApply"> Auto apply: when a lane gets a different spool, put its
   preset in that slot (checks the printer every 10 seconds; every lane when you switch to another printer)</label>
-<div class="row"><button id="sync">Sync slots now</button>
-  <label>Warn below <input type="text" id="lowStock" style="width:40px;min-width:0"> % left</label></div>
+<div class="row"><button id="sync">Direct Sync now</button></div>
 <table id="syncTable" hidden><thead><tr><th>Slot</th><th>Spool</th><th>Left</th><th>Preset</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="syncStatus"></div>
 
-<h2>Plate presets from lanes</h2>
-<p class="note">Plate ready, but its colors don't match the lanes? Untick both boxes above, so nothing changes the
-slots. At export, the export window (Zmod Preprocess, Kiln IFS Tool Map, or LaneTag's own on a Snapmaker U1)
-sends each tool to the lane that holds its filament. Find lanes shows those picks here and changes nothing.
-Apply presets, keep colors then gives each slot the preset of the spool in its lane, keeping the plate's color,
-so the print uses that spool's settings. Do it before slicing.</p>
+<h2>Plate presets Sync</h2>
+<p class="note">Syncs presets but keeps the plate's colors. Plate ready, but its colors don't match the lanes? Untick
+both Direct Sync boxes above, so nothing changes the slots. At export, the export window sends each tool to the
+lane that holds its filament. Find lanes shows those picks here and changes nothing. Apply presets, keep colors
+then gives each slot the preset of the spool in its lane, keeping the plate's color, so the print uses that
+spool's settings. Do it before slicing.</p>
 <div class="row"><button id="mapPlate">Find lanes</button>
   <button id="mapApply" disabled>Apply presets, keep colors</button></div>
 <table id="mapTable" hidden><thead><tr><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
 <div class="status" id="plateMapStatus"></div>
-<p class="note">Export window (Snapmaker U1; Creator 5 and AD5X with Zmod): at export, pick the head (AD5X: IFS slot) for
-each tool, bed leveling, timelapse and auto PA (not on the AD5X). LaneTag for Klipper on the printer applies them when the print starts.</p>
+<p class="note">Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS): at export, pick the
+head or lane for each tool, bed leveling, timelapse and auto PA. Add the LaneTag export step to the print preset's
+Plugins list; its Config holds the step's own settings.</p>
 <div class="row"><label>Export window <select id="exportWindow">
   <option value="show">Show it at every export</option>
   <option value="auto">Don't show it: automatic heads, last choices</option>
   <option value="off">Off: export the file unchanged</option></select></label></div>
 
 <h2>Material map</h2>
-<p class="note">For spools with no orca_preset field and no preset matching their name: one line per material,
-<code>material = preset</code> or <code>vendor material = preset</code>, for example <code>PETG-HF = Sunlu PETG HS</code>.
-The material is Spoolman's material of the spool's filament; the vendor line wins over the plain one.</p>
-<textarea id="materialMap" rows="4" spellcheck="false"></textarea>
+<p class="note">For spools with no orca_preset field and no preset matching their name: pick Spoolman's material
+of the spool's filament and type the preset to use for it. <b>Add</b> starts another line, until every material
+has one.</p>
+<div id="matRows"></div>
 <div class="row"><button id="saveMap">Save material map</button></div>
 <div class="status" id="mapStatus"></div>
 
 <h2>Pressure advance per printer</h2>
-<p class="note">Keeps one pressure advance per printer on each Spoolman filament, in the field pa_&lt;printer key&gt;.
+<p class="note">Keeps one pressure advance per printer and nozzle type on each Spoolman filament, in the field
+pa_&lt;printer key&gt;_&lt;nozzle&gt; (diameter, and _hf for a high flow nozzle: pa_c5_04, pa_u1_06_hf).
 With LaneTag for Klipper 0.9 or later (<code>pa_record: True</code>) the printer writes its own auto pressure advance
 results there and reports its key, so <b>Auto</b> links this printer to the right field whatever the printer preset is
 called. Pick a field instead to share another printer's values, or for a printer that reports none.
 <b>Read printer PA</b> takes the values the printer last measured per head (its save_variables pa_t0, pa_t1 …, with
-the spool each head had then). With the box below ticked, Sync slots sets each slot's pressure advance from this
-printer's value, as an unsaved preset edit, so the printer's own calibration can stay off.</p>
+the spool each head had then). With the box below ticked, Direct Sync sets each slot's pressure advance from this
+printer's value for the printer preset's nozzle, as an unsaved preset edit, so the printer's own calibration can stay off.</p>
 <div class="row"><label>Spoolman field <select id="paKey"><option value="">Auto (from the printer)</option></select></label>
   <input type="text" id="paNewKey" placeholder="new key: a-z 0-9 _" hidden style="width:150px;min-width:0">
   <button id="paRefresh">Refresh</button></div>
 <div class="row dim" id="paField"></div>
-<label class="row"><input type="checkbox" id="paApply"> Sync slots sets pressure advance from pa_&lt;printer key&gt;</label>
+<label class="row"><input type="checkbox" id="paApply"> Direct Sync sets pressure advance from pa_&lt;printer key&gt;_&lt;nozzle&gt;</label>
 <div class="row"><button id="paRead">Read printer PA</button>
   <button id="paWrite" disabled>Write selected to Spoolman</button></div>
 <table id="paTable" hidden><thead><tr><th></th><th>Head</th><th>Spoolman filament</th><th>Measured</th>
@@ -3103,17 +3167,24 @@ nothing in Orca. Presets updated from Spoolman load at OrcaSlicer's next start (
 <div class="status" id="settingsStatus"></div>
 
 <h2>Create missing presets</h2>
-<p class="note">Spoolman filaments no preset matches. Created presets are read-only templates in the
-"LaneTag Presets" bundle: tune one and save it as your own preset.</p>
+<p class="note">Spoolman filaments no preset matches. Created presets are read-only templates named
+<b>LT-</b>&lt;name&gt; in the "LaneTag Presets" bundle. Tune one and save it as your own preset with the
+<b>LT-</b> taken off the name: your preset then wins over the template.</p>
 <div class="row"><button id="scan">Find missing presets</button>
   <button id="create" disabled>Create selected</button></div>
 <table id="missTable" hidden><thead><tr><th></th><th>Preset name</th><th>Inherits</th><th>Defaults</th><th>Spoolman filaments</th></tr></thead><tbody></tbody></table>
+<p class="note">Templates you have replaced: a LaneTag Presets template with the same name as one of your own
+presets (without the <b>LT-</b>). A template a preset inherits from is never listed. Deleting can't be undone,
+but Create missing presets makes it again.</p>
+<div class="row"><button id="scanRepl">Find replaced templates</button>
+  <button id="deleteRepl" disabled>Delete selected</button></div>
+<table id="replTable" hidden><thead><tr><th></th><th>Template</th><th>Your preset</th></tr></thead><tbody></tbody></table>
 <div class="status" id="missStatus"></div>
 
 <h2>Filament ids for Spoolman</h2>
 <p class="note">Sets each Spoolman filament's orca_filament_id to the OrcaSlicer filament id of the preset it
 matches, so the printer's lane_data carries it and OrcaSlicer's own sync picks the right filament. Your own
-presets share their built-in parent's id, which the Sync above then replaces with yours. An id is that of a
+presets share their built-in parent's id, which Direct Sync above then replaces with yours. An id is that of a
 built-in profile, so many presets share one; a Generic one (Generic PLA, …) adds nothing over the material and
 is left unticked. Matches use the presets of the printer selected now.</p>
 <div class="row"><button id="scanIds">Find filament ids</button>
@@ -3150,12 +3221,13 @@ when you report a problem.</p>
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Each command reports in its own section.
-const SECTION = {sync: 'syncStatus', map_plate: 'plateMapStatus', map_apply: 'plateMapStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
+const SECTION = {sync: 'syncStatus', map_plate: 'plateMapStatus', map_apply: 'plateMapStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_replaced: 'missStatus', delete_replaced: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
                  settings_scan: 'settingsStatus', settings_apply: 'settingsStatus', pa_read: 'paStatus', pa_write: 'paStatus'};
-let missing = [], ids = [], settingsRows = [], settingsDir = '', paRows = [], busy = false, last = 'sync';
+let missing = [], replaced = [], ids = [], settingsRows = [], settingsDir = '', paRows = [], busy = false, last = 'sync';
 function setBusy(value) {
   busy = value;
-  ['sync', 'mapPlate', 'scan', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
+  ['sync', 'mapPlate', 'scan', 'scanRepl', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
+  $('deleteRepl').disabled = value || !replaced.length;
   $('mapApply').disabled = value || !mapRows.some(r => r.lane != null);
   $('paWrite').disabled = value || !paRows.some(r => r.filament_id != null);
   $('applySettings').disabled = value || !settingsRows.some(settingsChanges);
@@ -3176,7 +3248,61 @@ $('exportWindow').onchange = () => orca.postMessage({command: 'save_export_windo
 $('auto').onchange = () => orca.postMessage({command: 'save_auto', auto: $('auto').checked});
 $('autoApply').onchange = () => orca.postMessage({command: 'save_auto_apply', value: $('autoApply').checked});
 $('lowStock').onchange = () => orca.postMessage({command: 'save_low_stock', value: $('lowStock').value});
-$('saveMap').onclick = () => orca.postMessage({command: 'save_material_map', value: $('materialMap').value});
+// Material map: one line per material (a dropdown) and its preset; Add starts a new line.
+const MATERIALS = ['PLA', 'PLA+', 'PLA-CF', 'PLA Silk', 'PLA Matte', 'PETG', 'PETG-CF', 'PET', 'PCTG', 'ABS', 'ABS-GF',
+  'ASA', 'ASA-CF', 'TPU', 'TPE', 'PA', 'PA-CF', 'PA6-CF', 'PAHT-CF', 'PC', 'PC-CF', 'PVA', 'BVOH', 'HIPS', 'PP', 'PPS',
+  'PEEK', 'PVB', 'EVA'];
+let matRows = [{key: '', preset: ''}];
+const matUsed = (skip) => new Set(matRows.filter((r, i) => i !== skip && r.key).map(r => r.key.toUpperCase()));
+function matChoices() {
+  const keys = MATERIALS.slice();
+  matRows.forEach(r => { if (r.key && !keys.some(k => k.toUpperCase() === r.key.toUpperCase())) keys.push(r.key); });
+  return keys;
+}
+function renderMat() {
+  const all = matChoices();
+  const free = all.filter(k => !matUsed(-1).has(k.toUpperCase()));
+  $('matRows').innerHTML = matRows.map((r, i) => {
+    const used = matUsed(i);
+    const options = '<option value="">Material…</option>' + all.filter(k => !used.has(k.toUpperCase()))
+      .map(k => '<option' + (k.toUpperCase() === r.key.toUpperCase() ? ' selected' : '') + '>' + esc(k) + '</option>').join('');
+    const last = i === matRows.length - 1;
+    const button = last ? '<button data-add' + (!r.key || !free.length ? ' disabled' : '') + '>Add</button>'
+                        : '<button class="minor" data-del="' + i + '" title="Remove this line">Remove</button>';
+    return '<div class="row mat" data-i="' + i + '"><select>' + options + '</select><input type="text" spellcheck="false"' +
+      ' placeholder="preset, e.g. Generic PLA" value="' + esc(r.preset) + '">' + button + '</div>';
+  }).join('');
+}
+$('matRows').onchange = e => {
+  const line = e.target.closest('.mat'), r = line && matRows[Number(line.dataset.i)];
+  if (!r) return;
+  if (e.target.tagName === 'SELECT') {
+    const old = r.key; r.key = e.target.value;
+    if (!r.preset || r.preset === 'Generic ' + old) r.preset = r.key ? 'Generic ' + r.key : '';
+    renderMat();
+  } else r.preset = e.target.value;
+};
+$('matRows').oninput = e => {
+  const line = e.target.closest('.mat');
+  if (line && e.target.tagName === 'INPUT') matRows[Number(line.dataset.i)].preset = e.target.value;
+};
+$('matRows').onclick = e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.del !== undefined) matRows.splice(Number(b.dataset.del), 1);
+  else if (b.hasAttribute('data-add')) matRows.push({key: '', preset: ''});
+  if (!matRows.length) matRows.push({key: '', preset: ''});
+  renderMat();
+};
+function loadMat(text) {
+  matRows = String(text || '').split('\n').map(l => l.split('=')).filter(p => p.length > 1 && p[0].trim())
+    .map(p => ({key: p[0].trim(), preset: p.slice(1).join('=').trim()}));
+  matRows.push({key: '', preset: ''});
+  renderMat();
+}
+renderMat();
+$('saveMap').onclick = () => orca.postMessage({command: 'save_material_map', value: matRows
+  .filter(r => r.key && r.preset.trim()).map(r => r.key + ' = ' + r.preset.trim()).join('\n')});
 $('logLevel').onchange = () => orca.postMessage({command: 'save_log_level', value: $('logLevel').value});
 $('saveSpoolman').onclick = () => { status('spoolmanStatus', 'Checking…');
   orca.postMessage({command: 'save_spoolman', value: $('spoolmanUrl').value}); };
@@ -3185,6 +3311,22 @@ $('clearSpoolman').onclick = () => { $('spoolmanUrl').value = ''; status('spoolm
 $('logShow').onclick = () => orca.postMessage({command: 'log_read'});
 $('logClear').onclick = () => orca.postMessage({command: 'log_clear'});
 $('scan').onclick = () => send('scan');
+$('scanRepl').onclick = () => send('scan_replaced');
+$('deleteRepl').onclick = () => {
+  const names = [];
+  document.querySelectorAll('#replTable tbody tr[data-i]').forEach(tr => {
+    if (tr.querySelector('input[type=checkbox]').checked) names.push(replaced[Number(tr.dataset.i)].name);
+  });
+  if (names.length) send('delete_replaced', {names});
+};
+function renderReplaced(rows) {
+  replaced = rows;
+  $('replTable').hidden = false;
+  $('replTable').tBodies[0].innerHTML = rows.map((r, i) => '<tr data-i="' + i + '"><td><input type="checkbox" checked></td><td>' +
+    esc(r.label) + '</td><td>' + esc(r.replaced_by) + '</td></tr>').join('') ||
+    '<tr><td colspan="3" class="dim">No template is replaced by your own preset</td></tr>';
+  $('deleteRepl').disabled = busy || !rows.length;
+}
 $('findPush').onclick = () => send('settings_scan', {direction: 'push'});
 $('findPull').onclick = () => send('settings_scan', {direction: 'pull'});
 $('settingsAuto').onchange = () => orca.postMessage({command: 'save_settings_auto', value: $('settingsAuto').value});
@@ -3297,7 +3439,8 @@ function renderMap(rows, lanes, results) {
     const lane = mapLanes.find(l => l.lane === r.lane);
     const options = '<option value="">—</option>' + mapLanes.map(l => '<option value="' + l.lane + '"' +
       (l.lane === r.lane ? ' selected' : '') + '>' + esc(laneLabel(l)) + '</option>').join('');
-    const spool = lane ? chip(lane.color) + esc(lane.spool_name || (lane.spool ? '#' + lane.spool : lane.material || '—')) +
+    const left = lane && lane.percent != null ? ' <span class="' + (lane.low ? 'low' : 'dim') + '">' + lane.percent + '% left</span>' : '';
+    const spool = lane ? chip(lane.color) + esc(lane.spool_name || (lane.spool ? '#' + lane.spool : lane.material || '—')) + left +
       (lane.preset ? '<div class="dim">' + esc(lane.preset) + '</div>' : lane.status ? '<div class="dim">' + esc(lane.status) + '</div>' : '') : '—';
     const note = done[r.slot] !== undefined ? esc(done[r.slot]) : '<span' + (r.warn ? ' class="low"' : '') + '>' + esc(r.note) + '</span>';
     return '<tr><td>' + r.slot + '</td><td>' + chip(r.color) + esc(r.type || '?') + '<div class="dim">' + esc(r.preset) +
@@ -3392,7 +3535,7 @@ orca.onMessage(m => {
   if (m.log_level !== undefined) $('logLevel').value = m.log_level;
   if (m.spoolman_override !== undefined && document.activeElement !== $('spoolmanUrl')) $('spoolmanUrl').value = m.spoolman_override;
   if (m.spoolman_saved) { status('spoolmanStatus', m.error || m.message, !!m.error); return; }
-  if (m.material_map !== undefined && document.activeElement !== $('materialMap')) $('materialMap').value = m.material_map;
+  if (m.material_map !== undefined && !$('matRows').contains(document.activeElement)) loadMat(m.material_map);
   if (m.map_saved) { status('mapStatus', m.message); return; }
   if (m.log !== undefined) { $('logText').hidden = false; $('logText').value = m.log || '(empty)'; return; }
   if (m.settings_auto !== undefined) $('settingsAuto').value = m.settings_auto;
@@ -3416,6 +3559,7 @@ orca.onMessage(m => {
     renderSync(syncRows);
   }
   if (m.missing) renderMissing(m.missing);
+  if (m.replaced) renderReplaced(m.replaced);
   if (m.ids) renderIds(m.ids);
   if (m.settings_rows) renderSettings(m.settings_rows, m.settings_direction);
   if (m.pa_rows) renderPa(m.pa_rows);
@@ -4813,7 +4957,7 @@ def load_settings():
     except ValueError:
         _spoolman_override = ""
     keys = data.get(PA_KEYS)
-    return {AUTO_KEY: data.get(AUTO_KEY) is not False,
+    return {AUTO_KEY: data.get(AUTO_KEY) is True,
             AUTO_APPLY_KEY: data.get(AUTO_APPLY_KEY) is True,
             SETTINGS_AUTO_KEY: auto if auto in SETTINGS_AUTO_CHOICES else "off",
             PA_KEYS: {h: k for h, k in keys.items() if valid_pa_key(k)} if isinstance(keys, dict) else {},
@@ -4909,6 +5053,15 @@ class Worker:
 def run_command(worker, command, message, snap):
     if command == "spoolman" and _spoolman_override:
         return {"spoolman": _spoolman_override}
+    if command == "scan_replaced":  # presets only: no printer needed
+        rows = replaced_templates(snap)
+        return {"replaced": rows, "message": "%d template(s) replaced by your own preset." % len(rows)}
+    if command == "delete_replaced":
+        deleted = delete_templates(snap, message.get("names"))
+        log_event("info", "delete_templates", presets=deleted)
+        return {"replaced": replaced_templates(snap) if not deleted else [r for r in replaced_templates(snap)
+                                                                           if r["label"] not in deleted],
+                "message": "Deleted %d template(s): %s" % (len(deleted), ", ".join(deleted) or "none")}
     try:
         moonraker = worker.connect(snap.get("print_host"))
     except RuntimeError:
@@ -5178,7 +5331,8 @@ def spoolman_test(base):
 WORKER = Worker()
 AFTER_SYNC = AfterOrcaSync(WORKER)
 AUTO_APPLY = AutoApply(WORKER)
-JOB_COMMANDS = ("sync", "map_plate", "map_apply", "set_remaining", "scan", "create", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
+JOB_COMMANDS = ("sync", "map_plate", "map_apply", "set_remaining", "scan", "create", "scan_replaced",
+                "delete_replaced", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
                 "pa_read", "pa_write", "pa_link")
 PA_COMMANDS = ("pa_read", "pa_write", "pa_link")
 SETTINGS_COMMANDS = ("settings_scan", "settings_apply")

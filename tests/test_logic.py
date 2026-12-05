@@ -137,6 +137,17 @@ class ParentTest(unittest.TestCase):
 
 
 class MissingTest(unittest.TestCase):
+    def test_lt_template_matches_as_its_name_and_your_own_wins(self):
+        self.assertEqual(osp.strip_lt("LT-JAYO PLA"), "JAYO PLA")
+        self.assertEqual(osp.strip_lt("lt-JAYO PLA"), "JAYO PLA")
+        self.assertEqual(osp.strip_lt("JAYO PLA"), "JAYO PLA")
+        bundle = {"name": "_local/spoolman/LT-JAYO PLA", "base": "JAYO PLA", "label": "LT-JAYO PLA",
+                  "rank": osp.RANK_BUNDLE}
+        mine = {"name": "JAYO PLA", "base": "JAYO PLA", "label": "JAYO PLA", "rank": osp.RANK_USER}
+        keys = osp.spool_keys("JAYO", "PLA", "Olive Green")
+        self.assertEqual(osp.match_preset(keys, [bundle], "Olive Green")["name"], bundle["name"])
+        self.assertEqual(osp.match_preset(keys, [bundle, mine], "Olive Green")["name"], "JAYO PLA")
+
     def test_groups_unmatched_filaments(self):
         fils = [
             {"name": "Olive Green", "material": "PLA", "vendor": {"name": "JAYO"},
@@ -146,7 +157,7 @@ class MissingTest(unittest.TestCase):
             {"name": "Odd", "material": "PLA", "vendor": {"name": "Jayo"}, "extra": {"orca_preset": "\"Sunlu HS PLA+\""}},
         ]
         items = osp.missing_presets(fils, CANDIDATES, SYSTEMS)
-        self.assertEqual([i["name"] for i in items], ["JAYO PLA"])
+        self.assertEqual([i["name"] for i in items], ["LT-JAYO PLA"])  # a template: save your own as "JAYO PLA"
         self.assertEqual(items[0]["count"], 2)
         self.assertEqual(items[0]["parent"], "Generic PLA @System")
         data = osp.preset_json(items[0])
