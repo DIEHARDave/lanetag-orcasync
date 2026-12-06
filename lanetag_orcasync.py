@@ -3388,7 +3388,8 @@ orca_&lt;setting&gt;. A setting your preset doesn't set stays empty in Spoolman,
 nothing in Orca. Presets updated from Spoolman load at OrcaSlicer's next start (LaneTag Presets at once).</p>
 <div class="row"><button id="findPush">Find changes Orca → Spoolman</button>
   <button id="findPull">Find changes Spoolman → Orca</button>
-  <button id="applySettings" disabled>Apply selected</button></div>
+  <button id="applySettings" disabled>Apply selected</button>
+  <label><input type="checkbox" id="hideUpToDate" checked> Hide up to date</label></div>
 <label class="row">Automatic: <select id="settingsAuto">
   <option value="off">Off</option>
   <option value="push">Orca → Spoolman when I save a filament preset</option>
@@ -3613,8 +3614,11 @@ $('applySettings').onclick = () => {
 };
 const settingsChanges = r => settingsDir === 'push' ? r.changes.length > 0 : Object.keys(r.set).length > 0;
 const fmt = v => typeof v === 'boolean' ? (v ? 'on' : 'off') : String(v).length > 24 ? String(v).slice(0, 24) + '…' : String(v);
+// "Hide up to date" hides rows with nothing to change; they stay in the table so Apply's row order holds.
 function renderSettings(rows, direction) {
   settingsRows = rows; settingsDir = direction;
+  const hide = $('hideUpToDate').checked;
+  const hidden = hide ? rows.filter(r => !settingsChanges(r)).length : 0;
   $('settingsTable').hidden = !rows.length && !direction;
   $('settingsHead1').textContent = direction === 'push' ? 'Spoolman filament' : 'Spoolman filaments agree on';
   $('settingsTable').tBodies[0].innerHTML = rows.map(r => {
@@ -3628,10 +3632,21 @@ function renderSettings(rows, direction) {
       const c = Object.keys(r.conflicts);
       if (c.length) changes += '<div class="dim">Filaments disagree, left alone: ' + esc(c.join(', ')) + '</div>';
     }
-    return '<tr><td>' + (settingsChanges(r) ? '<input type="checkbox" checked>' : '') + '</td><td>' + first +
+    return '<tr' + (hide && !settingsChanges(r) ? ' hidden' : '') + '><td>' +
+      (settingsChanges(r) ? '<input type="checkbox" checked>' : '') + '</td><td>' + first +
       '</td><td>' + esc(r.preset) + '</td><td>' + changes + '</td></tr>';
-  }).join('') || '<tr><td colspan="4" class="dim">Nothing to sync</td></tr>';
+  }).join('') + (hidden ? '<tr><td colspan="4" class="dim">' + (hidden === rows.length ? 'All ' : '') + hidden +
+    ' up to date, hidden</td></tr>' : '') || '<tr><td colspan="4" class="dim">Nothing to sync</td></tr>';
 }
+$('hideUpToDate').onchange = () => {
+  if (!settingsDir) return;
+  const trs = document.querySelectorAll('#settingsTable tbody tr');
+  const ticked = settingsRows.map((r, i) => { const b = trs[i] && trs[i].querySelector('input'); return !b || b.checked; });
+  renderSettings(settingsRows, settingsDir);
+  document.querySelectorAll('#settingsTable tbody tr').forEach((tr, i) => {
+    const b = tr.querySelector('input'); if (b && i < ticked.length) b.checked = ticked[i];
+  });
+};
 $('create').onclick = () => {
   const items = [];
   document.querySelectorAll('#missTable tbody tr').forEach((tr, i) => {
