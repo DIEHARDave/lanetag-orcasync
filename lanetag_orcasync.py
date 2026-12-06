@@ -2861,7 +2861,7 @@ function render(){
  $('bed_level_opt').hidden=sh.bed_level===false;$('timelapse_opt').hidden=sh.timelapse===false;
  $('adaptive_opt').hidden=!sh.adaptive||!$('bed_level').checked;
  if(!busy&&job.timelapse_off&&$('timelapse').checked&&sh.timelapse!==false){$('status').className='bad';
-  $('status').textContent='Timelapse is off in the printer's timelapse settings: no video is made.';}
+  $('status').textContent="Timelapse is off in the printer's timelapse settings: no video is made.";}
 }
 window.orca.onMessage(m=>{
  if(m.kind==='job'){job=m.job;sel={};for(const f of job.tools)sel[String(f.tool)]=f.lane;
