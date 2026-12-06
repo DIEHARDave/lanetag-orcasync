@@ -538,7 +538,7 @@ class PrinterPaTest(unittest.TestCase):
         snap = {"pa_saved_key": "", "pa_apply": True}
         link = osp.resolve_pa(mr, snap)
         self.assertEqual(link, {"key": "c5", "name": "Creator 5", "record": True, "fields": {}, "override": False,
-                                "nozzles": {}})
+                                "setup": False, "measures": False, "auto_calibrate": "off", "nozzles": {}})
         self.assertEqual((snap["pa_key"], snap["pa_field"], snap["pa_source"]), ("c5", "pa_c5", "printer"))
 
     def test_flsun_t1_object(self):
@@ -556,6 +556,40 @@ class PrinterPaTest(unittest.TestCase):
         # pa_override: the printer applies the value, so no slot gets a PA edit.
         self.assertTrue(snap["pa_printer_applies"])
         self.assertEqual(snap["pa_field"], "")
+
+    def test_pa_setup_script(self):
+        t1 = {"measures": False}
+        c5 = {"measures": True}
+        self.assertEqual(osp.pa_setup_script(t1, True, True, "missing"), "NFC_PA_SETUP OVERRIDE=1")
+        self.assertEqual(osp.pa_setup_script(c5, True, True, "missing"),
+                         "NFC_PA_SETUP OVERRIDE=1 RECORD=1 AUTO=missing")
+        self.assertEqual(osp.pa_setup_script(c5, False, False, "bogus"),
+                         "NFC_PA_SETUP OVERRIDE=0 RECORD=0 AUTO=off")
+
+    def test_pa_setup_runs_and_reports(self):
+        class Printer(FakePaMoonraker):
+            def __init__(self):
+                FakePaMoonraker.__init__(self, {"key": "t1", "name": "T1", "setup": True, "measures": False,
+                                                "override": False, "fields": {"0": "pa_t1_04"}})
+                self.sent = []
+
+            def gcode(self, script):
+                self.sent.append(script)
+                self.pa = dict(self.pa, override=True)   # what NFC_PA_SETUP did
+
+        mr = Printer()
+        reply = osp.pa_setup(mr, {"pa_saved_key": "", "pa_apply": True}, {"override": True, "record": True,
+                                                                          "auto": "missing"})
+        self.assertEqual(mr.sent, ["NFC_PA_SETUP OVERRIDE=1"])
+        self.assertTrue(reply["pa_link"]["printer"]["override"])
+        self.assertEqual(reply["message"], "Printer set up (NFC_PA_SETUP OVERRIDE=1): override on. "
+                                           "Spoolman field pa_t1_04 ready.")
+
+    def test_pa_setup_needs_a_newer_printer(self):
+        mr = FakePaMoonraker({"key": "c5", "name": "Creator 5", "record": True})
+        reply = osp.pa_setup(mr, {"pa_saved_key": ""}, {"override": True})
+        self.assertIsNone(reply["pa_link"])
+        self.assertIn("update LaneTag for Klipper", reply["error"])
 
     def test_nozzle_fields(self):
         # The printer's own field per head wins; the preset's nozzle names the fallback field.

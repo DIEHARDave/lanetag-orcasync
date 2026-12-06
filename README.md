@@ -189,6 +189,15 @@ Without AFC, tools T4 and up are moved onto free tools T0–T3, as Kiln IFS Tool
 
 There is no bed leveling option, because every printer's start macro takes its own parameters.
 
+## Pressure advance per printer
+
+Each Spoolman filament keeps one pressure advance value per printer and nozzle, in the field `pa_<printer key>_<nozzle>` (`pa_c5_04`, `pa_t1_04`, `pa_u1_06_hf`). With LaneTag for Klipper newer than 0.9.1 on the printer, the **LaneTag** tab's **Pressure advance per printer** section has **Set up this printer**. Pick what the printer does, then click it:
+
+- **Use Spoolman values** (`pa_override`): every print uses the value of the spool that's loaded. A spool with no value keeps the slicer's.
+- **Record measured values** and **Auto PA** (Creator 5, Snapmaker U1 only): keep each Auto PA / flow calibration result, and measure only spools that have no value yet.
+
+It runs `NFC_PA_SETUP` on the printer. The change takes effect at once, survives restarts, and creates the Spoolman field. Values get into the field three ways: the printer records them, you push a filament preset (its pressure advance goes into the selected printer's field), or you type them into Spoolman. The full guide, with the config options for setting this up by hand: [lanetag-klipper docs/pressure-advance.md](https://github.com/DIEHARDave/lanetag-klipper/blob/main/docs/pressure-advance.md).
+
 ## Diagnostics
 
 Sync, Auto apply and errors are written to `events.jsonl` in `orca_plugins/plugin_data/lanetag-orcasync/`, next to the plugin's settings. The **Diagnostics** section of the **LaneTag** tab sets the log level (Off, Normal, or Detailed, which also logs every Auto apply check), shows the last 200 lines and clears the log. The log keeps about 1 MB: at 512 KB the file moves to `events.1.jsonl`. Attach it when you report a problem.

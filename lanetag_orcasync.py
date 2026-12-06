@@ -1097,6 +1097,9 @@ def printer_pa_link(moonraker):
             fields[int(head)] = str(field)
     return {"key": key, "name": str(pa.get("name") or key), "record": bool(pa.get("record")), "fields": fields,
             "override": bool(pa.get("override")),
+            # NFC_PA_SETUP (LaneTag for Klipper after 0.9.1): offered, the printer measures PA itself
+            "setup": bool(pa.get("setup")), "measures": bool(pa.get("measures")),
+            "auto_calibrate": str(pa.get("auto_calibrate") or "off"),
             "nozzles": {int(h): str(n) for h, n in (pa.get("nozzles") or {}).items() if str(h).isdigit()}}
 
 
@@ -1141,6 +1144,35 @@ def pa_fields(moonraker):
         row["count"] += count
         row["nozzles"].append(label or "any")
     return [by_key[k] for k in sorted(by_key)]
+
+
+PA_AUTO_MODES = ("off", "missing", "always")
+
+
+def pa_setup_script(link, override, record, auto):
+    """The NFC_PA_SETUP line for the choices; RECORD and AUTO only where the printer measures PA."""
+    script = "NFC_PA_SETUP OVERRIDE=%d" % (1 if override else 0)
+    if link.get("measures"):
+        script += " RECORD=%d AUTO=%s" % (1 if record else 0, auto if auto in PA_AUTO_MODES else "off")
+    return script
+
+
+def pa_setup(moonraker, snap, message):
+    """Set up pressure advance per spool on the selected printer (NFC_PA_SETUP), then show its new state."""
+    link = printer_pa_link(moonraker)
+    if not link or not link.get("setup"):
+        return {"pa_link": None, "error": "This printer has no NFC_PA_SETUP: update LaneTag for Klipper on it "
+                                          "(newer than 0.9.1), or set the options in its config by hand."}
+    script = pa_setup_script(link, message.get("override"), message.get("record"), message.get("auto"))
+    moonraker.gcode(script)
+    reply = pa_link_reply(moonraker, snap)
+    own = (reply.get("pa_link") or {}).get("printer") or {}
+    fields = sorted(set((own.get("fields") or {}).values())) or ["pa_" + own.get("key", "")]
+    state = "override %s" % ("on" if own.get("override") else "off")
+    if own.get("measures"):
+        state += ", record %s, auto PA %s" % ("on" if own.get("record") else "off", own.get("auto_calibrate"))
+    reply["message"] = "Printer set up (%s): %s. Spoolman field %s ready." % (script, state, ", ".join(fields))
+    return reply
 
 
 def pa_link_reply(moonraker, snap):
@@ -3239,6 +3271,17 @@ printer's value for the printer preset's nozzle, as an unsaved preset edit, so t
   <input type="text" id="paNewKey" placeholder="new key: a-z 0-9 _" hidden style="width:150px;min-width:0">
   <button id="paRefresh">Refresh</button></div>
 <div class="row dim" id="paField"></div>
+<div id="paSetupBox" hidden>
+<p class="note">This printer: with <b>Use Spoolman values</b> on, the printer swaps the slicer pressure advance for the
+loaded spool value in this field (pa_override); a spool without one keeps the slicer value. Printers that measure
+pressure advance themselves can also record each result there and measure only spools that have none yet.
+<b>Set up this printer</b> applies it at once (NFC_PA_SETUP) and creates the Spoolman field.</p>
+<div class="row"><label><input type="checkbox" id="paSetOverride"> Use Spoolman values (pa_override)</label>
+  <label id="paSetRecordL"><input type="checkbox" id="paSetRecord"> Record measured values (pa_record)</label>
+  <label id="paSetAutoL">Auto PA <select id="paSetAuto"><option value="off">printer decides</option>
+    <option value="missing">only spools without a value</option><option value="always">every print</option></select></label>
+  <button id="paSetup">Set up this printer</button></div>
+</div>
 <label class="row"><input type="checkbox" id="paApply"> Direct Sync sets pressure advance from pa_&lt;printer key&gt;_&lt;nozzle&gt;</label>
 <div class="row"><button id="paRead">Read printer PA</button>
   <button id="paWrite" disabled>Write selected to Spoolman</button></div>
@@ -3527,6 +3570,18 @@ function renderPaKey() {
       : '. The printer does not record its results: set pa_record: True in [ff_nfc]');
   else if (paLink) text = 'Not linked: the printer reports no key (LaneTag for Klipper 0.9 or later does). Pick a field.';
   $('paField').textContent = text;
+  renderPaSetup(own);
+}
+function renderPaSetup(own) {
+  $('paSetupBox').hidden = !(own && own.setup);
+  if (!own || !own.setup) return;
+  const fresh = !own.override && !own.record && own.auto_calibrate === 'off';  // nothing on yet: suggest
+  $('paSetOverride').checked = fresh || own.override;
+  $('paSetRecord').checked = own.measures && (fresh || own.record);
+  $('paSetAuto').value = own.measures && fresh ? 'missing' : (own.auto_calibrate || 'off');
+  $('paSetRecordL').hidden = !own.measures;
+  $('paSetAutoL').hidden = !own.measures;
+  $('paSetup').disabled = false;
 }
 function askPaLink() { orca.postMessage({command: 'pa_link'}); }
 $('paKey').onchange = () => {
@@ -3535,6 +3590,12 @@ $('paKey').onchange = () => {
 };
 $('paNewKey').onchange = () => orca.postMessage({command: 'save_pa_key', value: $('paNewKey').value});
 $('paRefresh').onclick = askPaLink;
+$('paSetup').onclick = () => {
+  $('paSetup').disabled = true;
+  status('paStatus', 'Setting up the printer…');
+  orca.postMessage({command: 'pa_setup', override: $('paSetOverride').checked, record: $('paSetRecord').checked,
+                    auto: $('paSetAuto').value});
+};
 $('paApply').onchange = () => orca.postMessage({command: 'save_pa_apply', value: $('paApply').checked});
 $('paRead').onclick = () => send('pa_read');
 $('paWrite').onclick = () => {
@@ -3661,6 +3722,7 @@ orca.onMessage(m => {
   if (m.pa_link !== undefined) {
     if (m.pa_link) paLink = m.pa_link;
     if (m.error) status('paStatus', m.error, true);
+    else if (m.message) status('paStatus', m.message);
     renderPaKey();
     return;
   }
@@ -5279,6 +5341,8 @@ def run_command(worker, command, message, snap):
             return {"settings_rows": [], "settings_direction": direction, "message": text}
         if command == "pa_link":
             return pa_link_reply(moonraker, snap)
+        if command == "pa_setup":
+            return pa_setup(moonraker, snap, message)
         if command in ("pa_read", "pa_write"):
             resolve_pa(moonraker, snap)
             if not snap["pa_key"]:
@@ -5423,11 +5487,11 @@ class AutoApply:
                 self._pending = False
 
 
-def run_pa_link(worker, snap):
-    """Worker job for the Pressure advance section. Its reply always carries "pa_link", which the page
-    handles on its own, so a failure shows there and leaves a running command's busy state alone."""
+def run_pa_link(worker, snap, command="pa_link", message=None):
+    """Worker job for the Pressure advance section (pa_link, pa_setup). Its reply always carries "pa_link",
+    which the page handles on its own, so a failure shows there and leaves a running command's busy state alone."""
     try:
-        reply = run_command(worker, "pa_link", {}, snap)
+        reply = run_command(worker, command, message or {}, snap)
     except Exception as error:
         reply = {"pa_link": None, "error": str(error)}
     log_event("debug", "pa_link", host=snap.get("print_host"), key=snap.get("pa_key"), source=snap.get("pa_source"))
@@ -5478,8 +5542,8 @@ AFTER_SYNC = AfterOrcaSync(WORKER)
 AUTO_APPLY = AutoApply(WORKER)
 JOB_COMMANDS = ("sync", "map_plate", "map_apply", "set_remaining", "scan", "create", "scan_replaced",
                 "delete_replaced", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
-                "pa_read", "pa_write", "pa_link")
-PA_COMMANDS = ("pa_read", "pa_write", "pa_link")
+                "pa_read", "pa_write", "pa_link", "pa_setup")
+PA_COMMANDS = ("pa_read", "pa_write", "pa_link", "pa_setup")
 SETTINGS_COMMANDS = ("settings_scan", "settings_apply")
 _startup_pull_done = False  # Spoolman -> Orca at start runs once per OrcaSlicer session
 
@@ -5633,8 +5697,8 @@ if orca is not None:
                         printer_info(bundle) if command in PA_COMMANDS else preset_snapshot(bundle)
                     with_pa(snap, load_settings())
                     self._post({"printer": printer_line(snap)})
-                    if command == "pa_link":
-                        WORKER.submit(lambda worker: run_pa_link(worker, snap), self._post)
+                    if command in ("pa_link", "pa_setup"):
+                        WORKER.submit(lambda worker: run_pa_link(worker, snap, command, message), self._post)
                     else:
                         WORKER.submit(lambda worker: run_command(worker, command, message, snap), self._post)
             except Exception as error:
