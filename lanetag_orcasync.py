@@ -2389,7 +2389,8 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
 #   SET_MAP LANE=<lane> MAP=T<t>              AFC (KILN_AFC); AFC_ADD_MAPPING for a tool AFC lacks; an
 #                                             IFS_MAP_TOOL line first for a lane of an IFS unit
 # plus LEVEL= / ADAPTIVE= on the PRINT_START line (bed mesh, mesh area) and TIMELAPSE_TAKE_FRAME at each
-# layer change. Without AFC a file using T4+ has those tools renumbered onto free T0-T3.
+# layer change. A file using T4+ has those tools renumbered onto free T0-T3 (Kiln's PRINT_START loads the
+# first tool through its IFS tool map, T0-T3, with or without AFC); with AFC, tools that don't fit stay T4+.
 
 KILN_TOOLS = (0, 1, 2, 3)
 KILN_MARK = "; lanetag-kiln"
@@ -2423,17 +2424,43 @@ def kiln_config_list(lines, key):
     return [v.strip().strip('"') for v in found.split(sep)]
 
 
-def kiln_renumber_tools(lines, tools, keep=KILN_TOOLS):
-    """Move tools above T3 onto free numbers T0-T3 for Kiln's own IFS (no AFC), which knows T0-T3 only.
-    Returns (lines, {old: new}); LookupError when the file uses more tools than there are. Rewrites T<n>
-    commands, PRINT_START/START_PRINT TOOL=, and swaps the entries of every per-filament config list."""
+def kiln_first_tool(lines):
+    """The tool the file starts with: PRINT_START/START_PRINT TOOL=, else the first T<n> command; None."""
+    start = re.compile(r"^\s*(?:PRINT_START|START_PRINT)\b.*\bTOOL=([0-9]+)\b", re.IGNORECASE)
+    tcmd = re.compile(r"^\s*T([0-9]+)\b")
+    first = None
+    for line in lines:
+        m = start.match(line)
+        if m:
+            return int(m.group(1))
+        if first is None:
+            m = tcmd.match(line)
+            if m:
+                first = int(m.group(1))
+    return first
+
+
+def kiln_renumber_tools(lines, tools, keep=KILN_TOOLS, afc=False):
+    """Move tools above T3 onto free numbers T0-T3. Kiln's own IFS (no AFC) knows T0-T3 only, and Kiln's
+    PRINT_START loads the first tool through its IFS tool map (T0-T3) even when AFC runs, where an unknown
+    T5 becomes IFS_SWAP CHANNEL=6. afc: AFC takes the tool changes, so when the file uses more tools than
+    T0-T3 has room for, the first tool is moved first and the rest stay above T3 for AFC.
+    Returns (lines, {old: new}); LookupError when the tools don't fit. Rewrites T<n> commands,
+    PRINT_START/START_PRINT TOOL=, and swaps the entries of every per-filament config list."""
     high = [t for t in tools if t not in keep]
     if not high:
         return lines, {}
-    if len(tools) > len(keep):
-        raise LookupError("the file uses %d tools (%s); without AFC the IFS takes %d (T%d-T%d)"
-                          % (len(tools), ", ".join("T%d" % t for t in tools), len(keep), keep[0], keep[-1]))
     free = [t for t in keep if t not in tools]
+    if len(high) > len(free):
+        if not afc:
+            raise LookupError("the file uses %d tools (%s); without AFC the IFS takes %d (T%d-T%d)"
+                              % (len(tools), ", ".join("T%d" % t for t in tools), len(keep), keep[0], keep[-1]))
+        first = kiln_first_tool(lines)
+        if first in high:
+            if not free:
+                raise LookupError("the file starts with T%d and uses all of T%d-T%d: Kiln's PRINT_START loads "
+                                  "the first tool from T%d-T%d only" % (first, keep[0], keep[-1], keep[0], keep[-1]))
+            high = [first] + [t for t in high if t != first]
     ren = dict(zip(high, free))
     nfil = len(kiln_config_list(lines, "filament_colour"))
     tcmd = re.compile(r"^(\s*T)([0-9]+)\b")
@@ -2719,10 +2746,10 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     title = title or os.path.basename(path)
     info = kiln_printer(moonraker, objects, platform)
     renamed = {}
-    if not info["afc"] and platform == "kiln":
+    if platform == "kiln":
         tools = [t["tool"] for t in gcode_tools(lines)]
         try:
-            lines, renamed = kiln_renumber_tools(lines, tools)
+            lines, renamed = kiln_renumber_tools(lines, tools, afc=info["afc"])
         except LookupError as error:
             return False, str(error), None
     job = kiln_job(moonraker, info, lines, title, choices, platform)

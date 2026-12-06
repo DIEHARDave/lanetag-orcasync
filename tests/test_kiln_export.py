@@ -139,6 +139,35 @@ class KilnExportTest(unittest.TestCase):
         self.assertIn("IFS_MAP_TOOL TOOL=1 SLOT=1\n", body)
         self.assertIn("tools renumbered T5->T1", text)
 
+    def test_afc_renumbers_first_tool(self):
+        # Kiln's PRINT_START loads TOOL= through its IFS map (T0-T3) even with AFC: TOOL=5 was IFS_SWAP CHANNEL=6
+        self.write(GCODE.replace("TOOL=0", "TOOL=5").replace("T0\n", "T5\n").replace("T1\n", "T5\n")
+                   .replace("4.20, 1.30, 0.00, 0.00", "0, 0, 0, 0, 0, 4.20")
+                   .replace("#D01010;#FFFFFF;#00FF00;#000000", "#000000;#000000;#000000;#000000;#000000;#D01010")
+                   .replace("PLA;PETG;PLA;PLA", "PLA;PLA;PLA;PLA;PLA;PLA"))
+        ok, text, _ = self.export(KilnMoonraker(afc=True))
+        self.assertTrue(ok, text)
+        body = self.read()
+        self.assertIn("TOOL=0", body)
+        self.assertNotIn("T5", body)
+        self.assertNotIn("AFC_ADD_MAPPING", body)
+        self.assertIn("IFS_MAP_TOOL TOOL=0 SLOT=3\nSET_MAP LANE=lane3 MAP=T0\n", body)
+        self.assertIn("tools renumbered T5->T0", text)
+
+    def test_afc_many_tools_moves_first_tool_only(self):
+        lines = ["PRINT_START TOOL=5\n", "T5\n", "T0\n", "T1\n", "T2\n", "T6\n"]
+        out, ren = osp.kiln_renumber_tools(lines, [0, 1, 2, 5, 6], afc=True)
+        self.assertEqual(ren, {5: 3})
+        self.assertEqual(out, ["PRINT_START TOOL=3\n", "T3\n", "T0\n", "T1\n", "T2\n", "T6\n"])
+        with self.assertRaises(LookupError):
+            osp.kiln_renumber_tools(lines, [0, 1, 2, 5, 6])
+        full = ["PRINT_START TOOL=5\n", "T5\n", "T0\n", "T1\n", "T2\n", "T3\n"]
+        with self.assertRaises(LookupError):
+            osp.kiln_renumber_tools(full, [0, 1, 2, 3, 5], afc=True)
+        out, ren = osp.kiln_renumber_tools(["PRINT_START TOOL=0\n", "T0\n"] + full[2:] + ["T5\n"],
+                                           [0, 1, 2, 3, 5], afc=True)
+        self.assertEqual(ren, {})
+
     def test_window_job(self):
         seen = []
 
