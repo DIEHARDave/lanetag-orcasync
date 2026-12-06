@@ -1067,14 +1067,27 @@ def read_printer_pa(moonraker, key, nozzle=""):
     return plan_printer_pa(heads, lane_spools, spools, pa_field(key, nozzle))
 
 
+# LaneTag for Klipper's Klipper object: [ff_nfc], or [flsun_nfc] on the FLSUN T1.
+LANETAG_OBJECTS = ("ff_nfc", "flsun_nfc")
+
+
+def lanetag_status(moonraker):
+    """LaneTag for Klipper's status on the printer ({} when it has none)."""
+    status = moonraker.query(*LANETAG_OBJECTS)
+    for name in LANETAG_OBJECTS:
+        if status.get(name):
+            return status[name]
+    return {}
+
+
 def printer_pa_link(moonraker):
     """{"key", "name", "record"} the printer reports for its pressure advance field (LaneTag for Klipper
-    0.9 and later: printer.ff_nfc.pressure_advance), or None."""
+    0.9 and later: printer.ff_nfc.pressure_advance, printer.flsun_nfc on the T1), or None."""
     try:
-        status = moonraker.query("ff_nfc")
+        status = lanetag_status(moonraker)
     except RuntimeError:
         return None
-    pa = (status.get("ff_nfc") or {}).get("pressure_advance") or {}
+    pa = status.get("pressure_advance") or {}
     key = str(pa.get("key") or "")
     if not valid_pa_key(key):
         return None
@@ -2054,7 +2067,7 @@ def export_lanes(moonraker):
 def printer_print_setup(moonraker):
     """True when LaneTag for Klipper on the printer applies the "; lanetag_*" lines."""
     try:
-        status = moonraker.query("ff_nfc").get("ff_nfc") or {}
+        status = lanetag_status(moonraker)
     except RuntimeError:
         return False
     return bool((status.get("pressure_advance") or {}).get("print_setup"))
@@ -3510,7 +3523,8 @@ function renderPaKey() {
   if (paSaved) text = '→ Spoolman field pa_' + paSaved + '_<nozzle of the printer preset> (picked here)';
   else if (own) text = '→ Spoolman field' + (ownFields.length > 1 ? 's ' : ' ') +
     (ownFields.length ? ownFields.join(', ') : 'pa_' + own.key) + ', reported by the printer (per head nozzle)' +
-    (own.record ? '' : '. The printer does not record its results: set pa_record: True in [ff_nfc]');
+    (own.record ? '' : own.override ? '. The printer uses it itself (pa_override)'
+      : '. The printer does not record its results: set pa_record: True in [ff_nfc]');
   else if (paLink) text = 'Not linked: the printer reports no key (LaneTag for Klipper 0.9 or later does). Pick a field.';
   $('paField').textContent = text;
 }

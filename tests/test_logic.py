@@ -541,6 +541,22 @@ class PrinterPaTest(unittest.TestCase):
                                 "nozzles": {}})
         self.assertEqual((snap["pa_key"], snap["pa_field"], snap["pa_source"]), ("c5", "pa_c5", "printer"))
 
+    def test_flsun_t1_object(self):
+        # The FLSUN T1's LaneTag for Klipper object is flsun_nfc, not ff_nfc.
+        class T1(FakePaMoonraker):
+            def query(self, *objects):
+                self.queries += 1
+                assert "flsun_nfc" in objects
+                return {"ff_nfc": {}, "flsun_nfc": {"pressure_advance": self.pa}}
+        mr = T1({"key": "t1", "name": "T1", "record": False, "override": True,
+                 "fields": {"0": "pa_t1_04"}, "nozzles": {"0": "0.4"}})
+        snap = {"pa_saved_key": "", "pa_apply": True, "nozzle": "04"}
+        link = osp.resolve_pa(mr, snap)
+        self.assertEqual((link["key"], link["override"], link["fields"]), ("t1", True, {0: "pa_t1_04"}))
+        # pa_override: the printer applies the value, so no slot gets a PA edit.
+        self.assertTrue(snap["pa_printer_applies"])
+        self.assertEqual(snap["pa_field"], "")
+
     def test_nozzle_fields(self):
         # The printer's own field per head wins; the preset's nozzle names the fallback field.
         mr = FakePaMoonraker({"key": "u1", "name": "Snapmaker U1", "record": True,
