@@ -7,7 +7,7 @@
 # name = "LaneTag OrcaSync"
 # description = "Puts your own filament presets into the slots of a Moonraker printer from the Spoolman spools in its lanes, also right after OrcaSlicer's Sync, and creates tunable presets for Spoolman filaments OrcaSlicer has none for. Part of LaneTag."
 # author = "DIEHARDave"
-# version = "0.7.0"
+# version = "0.7.2"
 # ///
 """LaneTag OrcaSync (lanetag-orcasync), part of LaneTag.
 
@@ -72,7 +72,7 @@ BUNDLE_NAME = "LaneTag Presets"  # shown in OrcaSlicer's preset lists; the id st
 # Created presets are named "LT-<name>": save your own copy as "<name>" (drop the prefix) and it wins over
 # the template, which Remove replaced templates then deletes. Matching ignores the prefix.
 LT_PREFIX = "LT-"
-PLUGIN_VERSION = "0.7.0"
+PLUGIN_VERSION = "0.7.2"
 HTTP_TIMEOUT = 5
 
 RANK_USER, RANK_BUNDLE, RANK_SYSTEM = 0, 1, 2
