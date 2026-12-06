@@ -334,6 +334,17 @@ def normalize_color(value):
 SPOOL_VARIABLES = ("afc_spool_lane%d", "ff_nfc_slot%d_spool")
 
 
+def head_spool_variables(print_task_config):
+    """The Snapmaker U1's spool per head (print_task_config.filament_spool_id, which PAXX SpoolLink sets)
+    as ff_nfc_slot<n>_spool variables, for fill_lane_spools. HelixScreen's U1 lane_data can lack spool_id
+    for a head SpoolLink assigned."""
+    ids = (print_task_config or {}).get("filament_spool_id")
+    if not isinstance(ids, list):
+        return {}
+    return {"ff_nfc_slot%d_spool" % (n + 1): spool for n, spool in enumerate(ids)
+            if isinstance(spool, int) and spool > 0}
+
+
 def lane_spool_id(lane):
     spool_id = lane.get("spool_id")
     return spool_id if isinstance(spool_id, int) and spool_id > 0 else None
@@ -1325,9 +1336,11 @@ class Moonraker:
             "result", {}).get("value") or {}
         if any(isinstance(lane, dict) and not lane_spool_id(lane) for lane in value.values()):
             try:
-                variables = (self.query("save_variables").get("save_variables") or {}).get("variables") or {}
+                status = self.query("save_variables", "print_task_config")
             except RuntimeError:
-                variables = {}
+                status = {}
+            variables = dict((status.get("save_variables") or {}).get("variables") or {})
+            variables.update(head_spool_variables(status.get("print_task_config")))
             value = fill_lane_spools(value, variables)
         return value
 
@@ -1784,9 +1797,16 @@ def base_material(name):
     return name
 
 
+def plain_material(name):
+    """A material without its "+": PLA+ is PLA, PETG+ is PETG (makers' "plus" grades print the same)."""
+    name = (name or "").strip().upper()
+    return re.sub(r"(\s*\+|\s+PLUS)$", "", name) or name
+
+
 def material_fit(want, have):
-    """0 same material, 1 same base material, 2 lane material unknown, 3 different."""
-    want, have = (want or "").strip().upper(), (have or "").strip().upper()
+    """0 same material (PLA and PLA+ count as the same), 1 same base material, 2 lane material unknown,
+    3 different."""
+    want, have = plain_material(want), plain_material(have)
     if not have:
         return 2
     if not want or want == have:
@@ -2864,7 +2884,8 @@ function lane(n){return job.lanes.find(l=>l.lane===n);}
 function word(){return (job&&job.lane_word)||'Head';}
 function laneText(l){return word()+' '+l.lane+' · '+(l.loaded?(l.material||'type not set')+
  (l.spool_name?' · '+l.spool_name:''):'empty');}
-function fit(want,have){want=(want||'').toUpperCase().trim();have=(have||'').toUpperCase().trim();
+function fit(want,have){const plain=s=>{s=(s||'').toUpperCase().trim();return s.replace(/(\s*\+|\s+PLUS)$/,'')||s;};
+ want=plain(want);have=plain(have);
  const base=s=>s.split(/[-+ _]/)[0];if(!have)return 2;if(!want||want===have)return 0;
  return base(want)===base(have)?1:3;}
 function choices(){return {bed_level:$('bed_level').checked,timelapse:$('timelapse').checked,

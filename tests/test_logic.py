@@ -920,6 +920,11 @@ class MapPlateTest(unittest.TestCase):
         self.assertEqual(osp.material_fit("PLA", "PLA-CF"), 1)
         self.assertEqual(osp.material_fit("PLA", ""), 2)
         self.assertEqual(osp.material_fit("PLA", "PETG"), 3)
+        self.assertEqual(osp.material_fit("PLA", "PLA+"), 0)
+        self.assertEqual(osp.material_fit("PLA+", "PLA"), 0)
+        self.assertEqual(osp.material_fit("PLA", "pla plus"), 0)
+        self.assertEqual(osp.material_fit("PLA+", "PLA-CF"), 1)
+        self.assertEqual(osp.material_fit("PETG+", "PLA"), 3)
 
     def test_plan_by_material_then_color(self):
         slots = [{"slot": 1, "type": "PETG", "color": "#FF0000"},   # red PETG plate slot
@@ -1084,6 +1089,25 @@ class ExportTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertIsNone(answer)
         self.assertIn("; lanetag_map = 0:1,1:0\n; lanetag_bed_level = 1\n; lanetag_timelapse = 1\n", self.read())
+
+    def test_lane_spools_from_u1_print_task_config(self):
+        lanes = {"T0": {"lane": "0", "spool_id": 111, "material": "PLA"},
+                 "T1": {"lane": "1", "spool_id": None, "material": "PLA"},
+                 "T2": {"lane": "2", "spool_id": None, "material": "PLA"},
+                 "T3": {"lane": "3", "spool_id": None, "material": "PLA"}}
+        variables = osp.head_spool_variables({"filament_spool_id": [0, 91, 66, 0]})
+        self.assertEqual(variables, {"ff_nfc_slot2_spool": 91, "ff_nfc_slot3_spool": 66})
+        self.assertEqual(osp.head_spool_variables({}), {})
+        filled = osp.fill_lane_spools(lanes, variables)
+        self.assertEqual([osp.lane_spool_id(filled[k]) for k in ("T0", "T1", "T2", "T3")], [111, 91, 66, None])
+
+    def test_plus_grade_wins_on_color(self):
+        slots = [{"slot": 1, "type": "PLA", "color": "#1E6FC0"}]
+        lanes = [{"lane": 1, "material": "PLA+", "color": "#1729AB", "loaded": True},
+                 {"lane": 2, "material": "PLA", "color": "#674B47", "loaded": True}]
+        row = osp.plan_map(slots, lanes)[0]
+        self.assertEqual(row["lane"], 1)
+        self.assertTrue(row["note"].startswith("same material,"))
 
     def test_lane_spools_from_save_variables(self):
         lanes = {"T0": {"lane": "0", "spool_id": None, "material": "PLA"},
