@@ -345,6 +345,31 @@ def head_spool_variables(print_task_config):
             if isinstance(spool, int) and spool > 0}
 
 
+def drop_stale_head_spools(value, print_task_config, spool_color):
+    """lane_data without a spool the Snapmaker U1's head no longer holds. HelixScreen's lane_data keeps a
+    head's spool after the head is set by hand (Fluidd's AFC dialog clears the head's spool and sets a
+    color), so a lane whose head has no spool in print_task_config and whose head color is far from the
+    spool's color loses that spool. spool_color: spool id -> '#RRGGBB' or ''."""
+    ids = (print_task_config or {}).get("filament_spool_id")
+    colors = (print_task_config or {}).get("filament_color_rgba")
+    if not isinstance(ids, list) or not isinstance(colors, list):
+        return value
+    kept = {}
+    for key, lane in (value or {}).items():
+        spool_id = lane_spool_id(lane) if isinstance(lane, dict) else None
+        if spool_id:
+            try:
+                head = int(str(lane.get("lane", "")))
+            except ValueError:
+                head = -1
+            if 0 <= head < min(len(ids), len(colors)) and not ids[head]:
+                gap = color_gap(normalize_color(str(colors[head] or "")[:6]), spool_color(spool_id))
+                if gap is not None and gap > FAR_COLOR:
+                    lane = dict(lane, spool_id=None)
+        kept[key] = lane
+    return kept
+
+
 def lane_spool_id(lane):
     spool_id = lane.get("spool_id")
     return spool_id if isinstance(spool_id, int) and spool_id > 0 else None
@@ -1334,15 +1359,27 @@ class Moonraker:
         # No lane_data namespace (HTTP 404) means no producer has written lanes yet.
         value = self._request("/server/database/item?namespace=lane_data", missing={}).get(
             "result", {}).get("value") or {}
+        if not any(isinstance(lane, dict) for lane in value.values()):
+            return value
+        try:
+            status = self.query("save_variables", "print_task_config")
+        except RuntimeError:
+            status = {}
+        if status.get("print_task_config"):
+            value = drop_stale_head_spools(value, status["print_task_config"], self._spool_color)
         if any(isinstance(lane, dict) and not lane_spool_id(lane) for lane in value.values()):
-            try:
-                status = self.query("save_variables", "print_task_config")
-            except RuntimeError:
-                status = {}
             variables = dict((status.get("save_variables") or {}).get("variables") or {})
             variables.update(head_spool_variables(status.get("print_task_config")))
             value = fill_lane_spools(value, variables)
         return value
+
+    def _spool_color(self, spool_id):
+        """A Spoolman spool's filament color ('#RRGGBB'), '' when it can't be read."""
+        try:
+            spool = self.spoolman("/v1/spool/%d" % spool_id) or {}
+        except (RuntimeError, ValueError):
+            return ""
+        return normalize_color((spool.get("filament") or {}).get("color_hex"))
 
     def query(self, *objects):
         """Klipper status of the named printer objects ({} for one Klipper doesn't have)."""

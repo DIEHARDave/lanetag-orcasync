@@ -1101,6 +1101,18 @@ class ExportTest(unittest.TestCase):
         filled = osp.fill_lane_spools(lanes, variables)
         self.assertEqual([osp.lane_spool_id(filled[k]) for k in ("T0", "T1", "T2", "T3")], [111, 91, 66, None])
 
+    def test_u1_stale_head_spool_dropped(self):
+        lanes = {"T0": {"lane": "0", "spool_id": 111, "color": "#1729AB"},
+                 "T1": {"lane": "1", "spool_id": 91, "color": "#674B47"},
+                 "T3": {"lane": "3", "spool_id": 90, "color": "#FF0000"}}
+        ptc = {"filament_spool_id": [0, 91, 66, 0],
+               "filament_color_rgba": ["1729ABFF", "674B47FF", "FFE2CBFF", "FF0000FF"]}
+        colors = {111: "#1729AB", 91: "#674B47", 90: "#C19E86"}
+        kept = osp.drop_stale_head_spools(lanes, ptc, lambda s: colors.get(s, ""))
+        # T0: head has no spool but the same color -> kept; T1: head holds it; T3: red head, beige spool -> dropped
+        self.assertEqual([osp.lane_spool_id(kept[k]) for k in ("T0", "T1", "T3")], [111, 91, None])
+        self.assertIs(osp.drop_stale_head_spools(lanes, {}, colors.get), lanes)
+
     def test_plus_grade_wins_on_color(self):
         slots = [{"slot": 1, "type": "PLA", "color": "#1E6FC0"}]
         lanes = [{"lane": 1, "material": "PLA+", "color": "#1729AB", "loaded": True},
