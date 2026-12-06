@@ -397,8 +397,10 @@ def fill_lane_spools(value, variables):
 
 
 def lanes_from_lane_data(value):
-    """(slot number, spool id, lane material, lane color) for each lane, slot = lane + 1."""
-    lanes = []
+    """(slot number, spool id, lane material, lane color) for each lane, slot = lane + 1. One record per
+    lane: the Creator 5 can hold two for the same lane (HelixScreen's "T0".. next to Zmod's "lane1"..,
+    one of them stale), so the one with a spool wins, then one with a material, then one with a color."""
+    best = {}
     for lane in (value or {}).values():
         if not isinstance(lane, dict):
             continue
@@ -407,9 +409,12 @@ def lanes_from_lane_data(value):
         except ValueError:
             continue
         spool_id = lane.get("spool_id")
-        lanes.append((index + 1, spool_id if isinstance(spool_id, int) and spool_id > 0 else None,
-                      lane.get("material") or "", normalize_color(lane.get("color"))))
-    return sorted(lanes)
+        entry = (index + 1, spool_id if isinstance(spool_id, int) and spool_id > 0 else None,
+                 lane.get("material") or "", normalize_color(lane.get("color")))
+        score = (entry[1] is not None, bool(entry[2]), bool(entry[3]))
+        if index + 1 not in best or score > best[index + 1][0]:
+            best[index + 1] = (score, entry)
+    return [best[number][1] for number in sorted(best)]
 
 
 def set_slot_color(slot, color):

@@ -368,6 +368,16 @@ class MiscTest(unittest.TestCase):
         lanes = osp.lanes_from_lane_data({"T0": {"lane": "0", "spool_id": 25, "color": "#29cb94"}})
         self.assertEqual(lanes, [(1, 25, "", "#29CB94")])
 
+    def test_lanes_duplicate_records(self):
+        # Creator 5: HelixScreen's stale "T1" (empty) next to Zmod's "lane2" for the same lane
+        lanes = osp.lanes_from_lane_data({
+            "T0": {"lane": "0", "spool_id": 102, "material": "PLA", "color": "#1B1B1B"},
+            "T1": {"lane": "1", "spool_id": None, "material": "", "color": None},
+            "lane1": {"lane": 0, "spool_id": 102, "material": "PLA", "color": "#000000"},
+            "lane2": {"lane": 1, "spool_id": 91, "material": "PLA", "color": "#674B47"},
+        })
+        self.assertEqual(lanes, [(1, 102, "PLA", "#1B1B1B"), (2, 91, "PLA", "#674B47")])
+
     def test_normalize_color(self):
         for value, expected in (("#29cb94", "#29CB94"), ("29CB94FF", "#29CB94"), ("0x000000", "#000000"),
                                 ("", ""), ("#12345", ""), (None, ""), ("red", "")):
