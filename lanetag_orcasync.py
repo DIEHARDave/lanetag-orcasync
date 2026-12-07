@@ -1573,6 +1573,8 @@ def printer_info(bundle):
         return {"printer": "", "print_host": "", "nozzle": ""}
     return {"printer": printer.label(True),
             "print_host": _first(printer.config_value("print_host")),
+            "printer_model": _first(printer.config_value("printer_model")),
+            "steps": slot_values(bundle, "slicing_pipeline_plugin"),
             # pressure advance is kept per nozzle: the preset's first nozzle (pa_<key>_<nozzle>)
             "nozzle": preset_nozzle(printer.config_value("nozzle_diameter"),
                                     _first(printer.config_value("nozzle_volume_type")))}
@@ -2042,6 +2044,42 @@ def is_zmod_printer(model):
 
 
 EXPORT_PRINTERS = {"u1": "Snapmaker U1", "c5": "Creator 5", "ad5x": "AD5X"}
+
+# The export steps, and the printer models each one acts on (the step itself then asks the printer what
+# firmware it runs). A process preset without a step that fits the printer exports the file untouched:
+# no window, no lane map. Built-in process presets never hold one.
+EXPORT_STEPS = {"LaneTag U1 export": is_u1_printer, "LaneTag Zmod export": is_zmod_printer,
+                "LaneTag Kiln export": is_kiln_printer, "LaneTag Klipper export": lambda model: True}
+
+
+def export_step_names(model):
+    """The export steps that fit printer_model, best first."""
+    if is_u1_printer(model):
+        return ["LaneTag U1 export"]
+    if is_kiln_printer(model):
+        return ["LaneTag Zmod export", "LaneTag Kiln export"]
+    if is_c5_printer(model):
+        return ["LaneTag Zmod export"]
+    return ["LaneTag Klipper export"]
+
+
+def export_step_warning(info, mode="show"):
+    """"" when the active process preset holds a LaneTag export step that fits the selected printer
+    (or exports are off, or no printer is selected), else what is wrong and what to add."""
+    if mode == "off" or not info.get("printer"):
+        return ""
+    model = info.get("printer_model") or ""
+    steps = [step for step in info.get("steps") or [] if step]
+    ours = [step for step in steps if step in EXPORT_STEPS]
+    if any(EXPORT_STEPS[step](model) for step in ours):
+        return ""
+    want = " or ".join('"%s"' % name for name in export_step_names(model))
+    if ours:
+        return ("The process preset's %s does nothing on this printer: add %s to the process preset's "
+                "Plugins list." % (" and ".join('"%s"' % step for step in ours), want))
+    return ("The process preset has no LaneTag export step, so exports go to the printer without the "
+            "LaneTag window or lane map. Add %s to the process preset's Plugins list (built-in presets "
+            "can't hold one: save a copy first)." % want)
 # What a lane is on each printer, and whether the export window offers Auto PA (per head, before the print).
 EXPORT_LANE_WORDS = {"ad5x": "Slot"}
 EXPORT_AUTO_PA = ("u1", "c5")
@@ -3309,6 +3347,7 @@ th { font-weight: 600; font-size: 12px; opacity: .8; }
 <div class="logo"><!--LOGO--></div>
 <div class="top">
 <div class="row"><b>Printer</b> <span id="printer">…</span></div>
+<div class="row low" id="exportWarn" style="display:none"></div>
 <div class="row dim">The printer selected in OrcaSlicer, and the address in its printer preset's connection settings.
 Every section below works on this printer.</div>
 <div class="row"><label>Low spool warning: below <input type="text" id="lowStock" style="width:40px;min-width:0"> % left</label>
@@ -3846,6 +3885,10 @@ orca.onMessage(m => {
   if (m.export_window !== undefined) $('exportWindow').value = m.export_window;
   if (m.auto_apply !== undefined) $('autoApply').checked = m.auto_apply;
   if (m.low_stock !== undefined) $('lowStock').value = m.low_stock;
+  if (m.export_warning !== undefined) {
+    $('exportWarn').textContent = m.export_warning;
+    $('exportWarn').style.display = m.export_warning ? '' : 'none';
+  }
   if (m.log_level !== undefined) $('logLevel').value = m.log_level;
   if (m.spoolman_override !== undefined && document.activeElement !== $('spoolmanUrl')) $('spoolmanUrl').value = m.spoolman_override;
   if (m.spoolman_saved) { status('spoolmanStatus', m.error || m.message, !!m.error); return; }
@@ -5711,7 +5754,9 @@ if orca is not None:
                         WORKER.submit(lambda worker: run_auto_apply(worker, snap, lanes), self._post)
                 elif command == "status":
                     info = printer_info(bundle)
-                    self._post({"printer": printer_line(info), "pa_key": printer_pa_key(load_settings(), info)})
+                    settings = load_settings()
+                    self._post({"printer": printer_line(info), "pa_key": printer_pa_key(settings, info),
+                                "export_warning": export_step_warning(info, settings[EXPORT_KEY])})
                 elif command == "material_presets":
                     self._post({"material_presets": material_presets(preset_snapshot(bundle))})
                 elif command in ("log_read", "log_clear"):
@@ -5797,6 +5842,7 @@ if orca is not None:
                              "export_window": settings[EXPORT_KEY],
                              "pa_apply": settings[PA_APPLY_KEY], "pa_key": printer_pa_key(settings, info),
                              "printer": printer_line(info), "done": True,
+                             "export_warning": export_step_warning(info, settings[EXPORT_KEY]),
                              "message": "" if command == "init" else message_text}
                     if command.startswith("save_pa"):
                         reply["pa_saved"] = True
@@ -5852,10 +5898,12 @@ if orca is not None:
                 return
             try:
                 bundle = orca.host.preset_bundle()
-                if ctx.msg == "printer":
+                if ctx.msg in ("printer", "print"):
                     info = printer_info(bundle)
-                    AUTO_APPLY.host = info.get("print_host") or ""
-                    self._post({"printer": printer_line(info)})
+                    if ctx.msg == "printer":
+                        AUTO_APPLY.host = info.get("print_host") or ""
+                    self._post({"printer": printer_line(info),
+                                "export_warning": export_step_warning(info, load_settings()[EXPORT_KEY])})
                 elif ctx.msg == "filament" and not WORKER.syncing:
                     settings = load_settings()
                     if settings[AUTO_KEY]:

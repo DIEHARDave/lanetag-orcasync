@@ -1285,6 +1285,21 @@ class ExportTest(unittest.TestCase):
                                             first=0.2)
         self.assertEqual(action, "auto")
 
+    def test_export_step_warning(self):
+        c5 = {"printer": "C5", "printer_model": "Flashforge Creator 5 Pro"}
+        self.assertIn('"LaneTag Zmod export"', osp.export_step_warning(dict(c5, steps=[])))
+        self.assertEqual(osp.export_step_warning(dict(c5, steps=["LaneTag Zmod export"])), "")
+        self.assertEqual(osp.export_step_warning(dict(c5, steps=["Other", "LaneTag Klipper export"])), "")
+        self.assertIn("does nothing", osp.export_step_warning(dict(c5, steps=["LaneTag U1 export"])))
+        self.assertEqual(osp.export_step_warning(dict(c5, steps=[]), "off"), "")
+        self.assertEqual(osp.export_step_warning({"printer": "", "steps": []}), "")
+        ad5x = {"printer": "AD5X", "printer_model": "Flashforge AD5X", "steps": []}
+        self.assertIn('"LaneTag Kiln export"', osp.export_step_warning(ad5x))
+        u1 = {"printer": "U1", "printer_model": "Snapmaker U1", "steps": ["LaneTag U1 export"]}
+        self.assertEqual(osp.export_step_warning(u1), "")
+        other = {"printer": "T1", "printer_model": "FLSun T1", "steps": [""]}
+        self.assertIn('"LaneTag Klipper export"', osp.export_step_warning(other))
+
     def test_settings_defaults(self):
         old = osp._settings_path
         osp._settings_path = lambda: os.path.join(self.dir, "settings.json")
