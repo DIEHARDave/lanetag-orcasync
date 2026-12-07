@@ -1109,7 +1109,7 @@ class ExportTest(unittest.TestCase):
                  "T2": {"lane": "2", "spool_id": None, "material": "PLA"},
                  "T3": {"lane": "3", "spool_id": None, "material": "PLA"}}
         variables = osp.head_spool_variables({"filament_spool_id": [0, 91, 66, 0]})
-        self.assertEqual(variables, {"ff_nfc_slot2_spool": 91, "ff_nfc_slot3_spool": 66})
+        self.assertEqual(variables, {"lanetag_slot2_spool": 91, "lanetag_slot3_spool": 66})
         self.assertEqual(osp.head_spool_variables({}), {})
         filled = osp.fill_lane_spools(lanes, variables)
         self.assertEqual([osp.lane_spool_id(filled[k]) for k in ("T0", "T1", "T2", "T3")], [111, 91, 66, None])
@@ -1133,6 +1133,22 @@ class ExportTest(unittest.TestCase):
         row = osp.plan_map(slots, lanes)[0]
         self.assertEqual(row["lane"], 1)
         self.assertTrue(row["note"].startswith("same material,"))
+
+    def test_lanetag_klipper_object(self):
+        # LaneTag for Klipper 0.12 and later: the object is lanetag_klipper.
+        class New(FakePaMoonraker):
+            def query(self, *objects):
+                self.queries += 1
+                assert "lanetag_klipper" in objects
+                return {"lanetag_klipper": {"pressure_advance": self.pa}}
+        mr = New({"key": "c5", "name": "Creator 5", "record": True})
+        link = osp.resolve_pa(mr, {"pa_saved_key": "", "pa_apply": True})
+        self.assertEqual(link["key"], "c5")
+
+    def test_lane_spools_from_new_save_variables(self):
+        lanes = {"T0": {"lane": "0", "spool_id": None}, "T1": {"lane": "1", "spool_id": None}}
+        filled = osp.fill_lane_spools(lanes, {"lanetag_slot1_spool": 12, "ff_nfc_slot2_spool": 13})
+        self.assertEqual([osp.lane_spool_id(filled[k]) for k in ("T0", "T1")], [12, 13])
 
     def test_lane_spools_from_save_variables(self):
         lanes = {"T0": {"lane": "0", "spool_id": None, "material": "PLA"},

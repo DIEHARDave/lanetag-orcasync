@@ -329,19 +329,19 @@ def normalize_color(value):
 
 
 # Zmod's AFC panel keeps a lane's Spoolman spool in afc_spool_lane<n>, LaneTag for Klipper in
-# ff_nfc_slot<n>_spool (n from 1). On the Creator 5 the lane_data records HelixScreen writes can lack
-# spool_id while these still name the spool.
-SPOOL_VARIABLES = ("afc_spool_lane%d", "ff_nfc_slot%d_spool")
+# lanetag_slot<n>_spool (ff_nfc_slot<n>_spool up to its 0.11; n from 1). On the Creator 5 the lane_data
+# records HelixScreen writes can lack spool_id while these still name the spool.
+SPOOL_VARIABLES = ("afc_spool_lane%d", "lanetag_slot%d_spool", "ff_nfc_slot%d_spool")
 
 
 def head_spool_variables(print_task_config):
     """The Snapmaker U1's spool per head (print_task_config.filament_spool_id, which PAXX SpoolLink sets)
-    as ff_nfc_slot<n>_spool variables, for fill_lane_spools. HelixScreen's U1 lane_data can lack spool_id
+    as lanetag_slot<n>_spool variables, for fill_lane_spools. HelixScreen's U1 lane_data can lack spool_id
     for a head SpoolLink assigned."""
     ids = (print_task_config or {}).get("filament_spool_id")
     if not isinstance(ids, list):
         return {}
-    return {"ff_nfc_slot%d_spool" % (n + 1): spool for n, spool in enumerate(ids)
+    return {"lanetag_slot%d_spool" % (n + 1): spool for n, spool in enumerate(ids)
             if isinstance(spool, int) and spool > 0}
 
 
@@ -1110,8 +1110,9 @@ def read_printer_pa(moonraker, key, nozzle=""):
     return plan_printer_pa(heads, lane_spools, spools, pa_field(key, nozzle))
 
 
-# LaneTag for Klipper's Klipper object: [ff_nfc], or [flsun_nfc] on the FLSUN T1.
-LANETAG_OBJECTS = ("ff_nfc", "flsun_nfc")
+# LaneTag for Klipper's Klipper object: [lanetag_klipper] from its 0.12; up to 0.11 [ff_nfc], or
+# [flsun_nfc] on the FLSUN T1.
+LANETAG_OBJECTS = ("lanetag_klipper", "ff_nfc", "flsun_nfc")
 
 
 def lanetag_status(moonraker):
@@ -1125,7 +1126,8 @@ def lanetag_status(moonraker):
 
 def printer_pa_link(moonraker):
     """{"key", "name", "record"} the printer reports for its pressure advance field (LaneTag for Klipper
-    0.9 and later: printer.ff_nfc.pressure_advance, printer.flsun_nfc on the T1), or None."""
+    0.9 and later: printer.lanetag_klipper.pressure_advance; ff_nfc or, on the T1, flsun_nfc before 0.12),
+    or None."""
     try:
         status = lanetag_status(moonraker)
     except RuntimeError:
@@ -3674,7 +3676,7 @@ function renderPaKey() {
   else if (own) text = '→ Spoolman field' + (ownFields.length > 1 ? 's ' : ' ') +
     (ownFields.length ? ownFields.join(', ') : 'pa_' + own.key) + ', reported by the printer (per head nozzle)' +
     (own.record ? '' : own.override ? '. The printer uses it itself (pa_override)'
-      : '. The printer does not record its results: set pa_record: True in [ff_nfc]');
+      : '. The printer does not record its results: set pa_record: True in [lanetag_klipper]');
   else if (paLink) text = 'Not linked: the printer reports no key (LaneTag for Klipper 0.9 or later does). Pick a field.';
   $('paField').textContent = text;
   renderPaSetup(own);
