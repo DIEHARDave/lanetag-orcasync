@@ -1300,6 +1300,41 @@ class ExportTest(unittest.TestCase):
         other = {"printer": "T1", "printer_model": "FLSun T1", "steps": [""]}
         self.assertIn('"LaneTag Klipper export"', osp.export_step_warning(other))
 
+    def test_export_step_pick(self):
+        settings = {osp.EXPORT_STEP_PICKS: {}}
+        ad5x = {"printer": "AD5X-2 Kiln", "printer_model": "Flashforge AD5X", "print_host": "10.0.1.179"}
+        self.assertEqual(osp.export_step_pick(settings, ad5x), "LaneTag Kiln export")
+        self.assertEqual(osp.export_step_pick(settings, dict(ad5x, printer="AD5X-1")), "LaneTag Zmod export")
+        settings[osp.EXPORT_STEP_PICKS]["10.0.1.179"] = "LaneTag Zmod export"
+        self.assertEqual(osp.export_step_pick(settings, ad5x), "LaneTag Zmod export")
+        settings[osp.EXPORT_STEP_PICKS]["10.0.1.179"] = "LaneTag U1 export"  # doesn't fit an AD5X
+        self.assertEqual(osp.export_step_pick(settings, ad5x), "LaneTag Kiln export")
+        self.assertEqual(osp.serialize_strings(["A b", "C"]), '"A b";"C"')
+
+    def test_process_step_rows(self):
+        info = {"printer_model": "Flashforge Creator 5 Pro"}
+        rows = osp.process_step_rows([{"name": "a", "steps": ["LaneTag Zmod export"]},
+                                      {"name": "b", "steps": ["LaneTag U1 export", "x"]},
+                                      {"name": "c", "steps": []}], info, "LaneTag Zmod export")
+        self.assertEqual([r["status"] for r in rows], ["has", "other", "none"])
+        self.assertEqual(rows[1]["steps"], ["LaneTag U1 export"])
+
+    def test_add_step_to_process_file(self):
+        path = os.path.join(self.dir, "p.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"name": "p", "plugins": ["lanetag_orcasync;;LaneTag U1 export"],
+                       "slicing_pipeline_plugin": ["LaneTag U1 export"]}, f)
+        with open(path[:-5] + ".info", "w", encoding="utf-8") as f:
+            f.write("sync_info = \nupdated_time = 5\n")
+        self.assertTrue(osp.add_step_to_process_file(path, "LaneTag Zmod export"))
+        self.assertFalse(osp.add_step_to_process_file(path, "LaneTag Zmod export"))
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["slicing_pipeline_plugin"], ["LaneTag U1 export", "LaneTag Zmod export"])
+        self.assertEqual(data["plugins"][-1], "lanetag_orcasync;;LaneTag Zmod export")
+        with open(path[:-5] + ".info", encoding="utf-8") as f:
+            self.assertEqual(f.read(), "sync_info = update\nupdated_time = 5\n")
+
     def test_settings_defaults(self):
         old = osp._settings_path
         osp._settings_path = lambda: os.path.join(self.dir, "settings.json")

@@ -2063,23 +2063,169 @@ def export_step_names(model):
     return ["LaneTag Klipper export"]
 
 
-def export_step_warning(info, mode="show"):
+def export_step_fits(info):
+    """True when the active process preset holds a LaneTag export step that acts on the selected printer."""
+    model = info.get("printer_model") or ""
+    return any(step in EXPORT_STEPS and EXPORT_STEPS[step](model) for step in info.get("steps") or [])
+
+
+def export_step_warning(info, mode="show", step=None):
     """"" when the active process preset holds a LaneTag export step that fits the selected printer
-    (or exports are off, or no printer is selected), else what is wrong and what to add."""
-    if mode == "off" or not info.get("printer"):
+    (or exports are off, or no printer is selected), else what is wrong and what to add (step: the
+    one picked for this printer)."""
+    if mode == "off" or not info.get("printer") or export_step_fits(info):
         return ""
     model = info.get("printer_model") or ""
-    steps = [step for step in info.get("steps") or [] if step]
-    ours = [step for step in steps if step in EXPORT_STEPS]
-    if any(EXPORT_STEPS[step](model) for step in ours):
-        return ""
-    want = " or ".join('"%s"' % name for name in export_step_names(model))
+    ours = [name for name in info.get("steps") or [] if name in EXPORT_STEPS]
+    want = '"%s"' % step if step else " or ".join('"%s"' % name for name in export_step_names(model))
     if ours:
         return ("The process preset's %s does nothing on this printer: add %s to the process preset's "
                 "Plugins list." % (" and ".join('"%s"' % step for step in ours), want))
     return ("The process preset has no LaneTag export step, so exports go to the printer without the "
             "LaneTag window or lane map. Add %s to the process preset's Plugins list (built-in presets "
             "can't hold one: save a copy first)." % want)
+
+
+# One export step per printer: picked on the LaneTag tab per print_host (an AD5X runs Zmod or Kiln OS, which
+# its printer_model can't tell), then written into the user's process presets for that printer, and added to
+# a built-in process preset as an unsaved edit when one is selected (built-in presets can't be saved).
+EXPORT_STEP_PICKS = "export_steps"  # settings: {print_host: step name}
+EXPORT_STEP_AUTO = "export_step_auto"  # settings: add | off (built-in process presets)
+EXPORT_STEP_AUTO_CHOICES = ("add", "off")
+
+
+def export_step_pick(settings, info):
+    """The export step for the selected printer: the one picked for its host, else a guess from its model
+    (an AD5X whose printer preset says Kiln gets the Kiln step)."""
+    names = export_step_names(info.get("printer_model") or "")
+    picked = (settings.get(EXPORT_STEP_PICKS) or {}).get(info.get("print_host") or "")
+    if picked in names:
+        return picked
+    if "LaneTag Kiln export" in names and re.search(r"\bkiln\b", info.get("printer") or "", re.IGNORECASE):
+        return "LaneTag Kiln export"
+    return names[0]
+
+
+def serialize_strings(values):
+    """['a', 'b'] -> '"a";"b"', a coStrings value as OrcaSlicer serializes it."""
+    return ";".join('"%s"' % value.replace('"', '\\"') for value in values)
+
+
+def process_presets(bundle):
+    """The user's saved process presets the selected printer can use: [{"name", "file", "steps"}]. Built-in,
+    bundle and project presets are left out (their files can't be changed). UI thread."""
+    prints = bundle.prints
+    rows = []
+    for index in range(prints.size()):
+        preset = prints.preset(index)
+        if preset.is_default or preset.is_system or preset.bundle_id or not preset.is_compatible \
+                or getattr(preset, "is_project_embedded", False) or not preset.file \
+                or not str(preset.file).lower().endswith(".json"):
+            continue
+        rows.append({"name": preset.name, "file": preset.file,
+                     "steps": split_values(preset.config_value("slicing_pipeline_plugin"))})
+    return sorted(rows, key=lambda row: row["name"].casefold())
+
+
+def process_step_rows(presets, info, step):
+    """process_presets' rows with "status": "has" (a step that fits the printer), "other" (only steps that
+    don't), "none"."""
+    model = info.get("printer_model") or ""
+    rows = []
+    for row in presets:
+        ours = [name for name in row["steps"] if name in EXPORT_STEPS]
+        status = "has" if any(EXPORT_STEPS[name](model) for name in ours) else "other" if ours else "none"
+        rows.append({"name": row["name"], "status": status, "steps": ours})
+    return rows
+
+
+def plugin_ref(step, data):
+    """The "plugins" manifest entry for step: this plugin's entry style from the preset when it has one
+    ("<plugin>;<uuid>;<capability>"), else this install's folder name."""
+    for entry in data.get("plugins") or []:
+        parts = str(entry).split(";")
+        if len(parts) == 3 and parts[2] in EXPORT_STEPS:
+            return "%s;%s;%s" % (parts[0], parts[1], step)
+    folder = os.path.basename(os.path.dirname(os.path.abspath(__file__)))
+    key = folder[:-3] if folder.lower().endswith(".py") else "lanetag_orcasync"
+    return "%s;;%s" % (key, step)
+
+
+def add_step_to_process_file(path, step):
+    """Add step to a user process preset file's Plugins list (slicing_pipeline_plugin and the plugins
+    manifest). Its .info is marked "sync_info = update" for OrcaSlicer's cloud, updated_time kept (see
+    apply_to_preset_file). Returns False when it already held step. OrcaSlicer reads it at its next start."""
+    data = _read_json(path)
+    if data is None:
+        raise RuntimeError("Cannot read %s" % path)
+    steps = [str(name) for name in data.get("slicing_pipeline_plugin") or [] if str(name)]
+    if step in steps:
+        return False
+    data["slicing_pipeline_plugin"] = steps + [step]
+    plugins = [str(entry) for entry in data.get("plugins") or [] if str(entry)]
+    if not any(entry.split(";")[-1] == step for entry in plugins):
+        data["plugins"] = plugins + [plugin_ref(step, data)]
+    _write_json_atomic(path, data)
+    info_path = path[:-5] + ".info"
+    if os.path.exists(info_path):
+        with open(info_path, encoding="utf-8") as stream:
+            info = stream.read()
+        info = re.sub(r"(?m)^sync_info = .*$", "sync_info = update", info)
+        with open(info_path, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(info)
+    return True
+
+
+class StepAutoAdd:
+    """Adds the picked export step to a selected built-in process preset as an unsaved edit, once per preset
+    and session (the 3 s status poll and preset changes call check(); a failed try isn't repeated)."""
+
+    def __init__(self):
+        self.tried = set()
+
+    def check(self, bundle, settings, info, post):
+        if settings.get(EXPORT_STEP_AUTO) != "add" or settings[EXPORT_KEY] == "off" \
+                or not info.get("printer") or export_step_fits(info):
+            return
+        try:
+            process = bundle.prints.edited_preset()
+        except Exception:
+            return
+        if not process or not process.is_system:
+            return  # user presets: the tab's button writes them; their own edits are the user's
+        step = export_step_pick(settings, info)
+        key = (process.name, info.get("printer") or "", step)
+        if key in self.tried:
+            return
+        self.tried.add(key)
+        value = serialize_strings([name for name in info.get("steps") or [] if name] + [step])
+
+        def job(worker):
+            try:
+                transaction = orca.host.preset.process.begin_update("")
+                transaction.set("slicing_pipeline_plugin", value)
+                transaction.commit()
+                log_event("info", "export_step_added", preset=key[0], step=step)
+                reply = {"export_warning": "", "step_auto_note": 'Added "%s" to "%s" (unsaved edit).' % (step, key[0])}
+            except Exception as error:
+                log_event("info", "export_step_add_failed", preset=key[0], step=step, error=str(error))
+                reply = {"step_auto_note": 'Could not add "%s" to "%s": %s' % (step, key[0], error)}
+            try:
+                post(reply)  # not returned: a worker reply ends the page's busy state of whatever job runs
+            except Exception:
+                pass
+        WORKER.submit(job, post)
+
+
+STEP_AUTO_ADD = StepAutoAdd()
+
+
+def export_step_state(settings, info):
+    """The tab's export step fields: the warning, the step picked for this printer, the choices, auto-add."""
+    step = export_step_pick(settings, info)
+    return {"export_warning": export_step_warning(info, settings[EXPORT_KEY], step), "export_step": step,
+            "export_step_names": export_step_names(info.get("printer_model") or ""),
+            "export_step_auto": settings[EXPORT_STEP_AUTO]}
 # What a lane is on each printer, and whether the export window offers Auto PA (per head, before the print).
 EXPORT_LANE_WORDS = {"ad5x": "Slot"}
 EXPORT_AUTO_PA = ("u1", "c5")
@@ -3384,6 +3530,18 @@ later on the printer</b>, which applies the choices when the print starts; the K
   <option value="show">Show it at every export</option>
   <option value="auto">Don't show it: automatic heads, last choices</option>
   <option value="off">Off: export the file unchanged</option></select></label></div>
+<h3>Export step for this printer</h3>
+<p class="note">OrcaSlicer keeps the export step in the process preset, not the printer, so every process preset
+you print with needs it. Pick the step for the selected printer, then add it to your own process presets below
+(OrcaSlicer reads them at its next start). Built-in process presets can't be saved: the box adds the step to one
+as an unsaved edit whenever you select it.</p>
+<div class="row"><label>Step <select id="stepPick"></select></label>
+  <label><input type="checkbox" id="stepAuto"> Add it to built-in process presets automatically</label></div>
+<div class="status" id="stepAutoNote"></div>
+<div class="row"><button id="stepList">Show my process presets for this printer</button>
+  <button id="stepAdd" disabled>Add the step to the ticked presets</button></div>
+<table id="stepTable" hidden><thead><tr><th></th><th>Process preset</th><th>Export step</th></tr></thead><tbody></tbody></table>
+<div class="status" id="stepStatus"></div>
 
 <h2>Material map</h2>
 <p class="note">For spools with no orca_preset field and no preset matching their name: pick Spoolman's material
@@ -3525,6 +3683,24 @@ $('mapPlate').onclick = () => send('map_plate');
 const mapPicks = () => mapRows.filter(r => r.lane != null).map(r => ({slot: r.slot, lane: r.lane}));
 $('mapApply').onclick = () => send('map_apply', {picks: mapPicks()});
 $('exportWindow').onchange = () => orca.postMessage({command: 'save_export_window', value: $('exportWindow').value});
+$('stepPick').onchange = () => orca.postMessage({command: 'save_export_step', value: $('stepPick').value});
+$('stepAuto').onchange = () => orca.postMessage({command: 'save_export_step_auto', value: $('stepAuto').checked});
+$('stepList').onclick = () => orca.postMessage({command: 'process_steps'});
+$('stepAdd').onclick = () => {
+  const names = [...document.querySelectorAll('#stepTable tbody input:checked')].map(c => c.dataset.name);
+  $('stepAdd').disabled = true;
+  orca.postMessage({command: 'process_steps_add', names: names});
+};
+function renderSteps(rows) {
+  const words = {has: 'has it', other: 'only a step for another printer', none: 'none'};
+  $('stepTable').hidden = !rows.length;
+  $('stepTable').querySelector('tbody').innerHTML = rows.map(r =>
+    '<tr><td>' + (r.status === 'has' ? '' : '<input type="checkbox" checked data-name="' + esc(r.name) + '">') +
+    '</td><td>' + esc(r.name) + '</td><td' + (r.status === 'has' ? '' : ' class="low"') + '>' + esc(words[r.status]) +
+    (r.steps.length ? ' (' + esc(r.steps.join(', ')) + ')' : '') + '</td></tr>').join('');
+  $('stepAdd').disabled = !rows.some(r => r.status !== 'has');
+  if (!rows.length) $('stepStatus').textContent = 'You have no saved process presets for this printer.';
+}
 $('auto').onchange = () => orca.postMessage({command: 'save_auto', auto: $('auto').checked});
 $('autoApply').onchange = () => orca.postMessage({command: 'save_auto_apply', value: $('autoApply').checked});
 $('lowStock').onchange = () => orca.postMessage({command: 'save_low_stock', value: $('lowStock').value});
@@ -3885,6 +4061,18 @@ orca.onMessage(m => {
   if (m.export_window !== undefined) $('exportWindow').value = m.export_window;
   if (m.auto_apply !== undefined) $('autoApply').checked = m.auto_apply;
   if (m.low_stock !== undefined) $('lowStock').value = m.low_stock;
+  if (m.export_step_names !== undefined) {
+    const sel = $('stepPick'), want = m.export_step_names.join('|');
+    if (sel.dataset.names !== want) {
+      sel.innerHTML = m.export_step_names.map(n => '<option>' + esc(n) + '</option>').join('');
+      sel.dataset.names = want;
+    }
+    if (document.activeElement !== sel) sel.value = m.export_step;
+  }
+  if (m.export_step_auto !== undefined) $('stepAuto').checked = m.export_step_auto === 'add';
+  if (m.step_auto_note !== undefined) $('stepAutoNote').textContent = m.step_auto_note;
+  if (m.process_steps !== undefined) renderSteps(m.process_steps);
+  if (m.step_note !== undefined) $('stepStatus').textContent = m.step_note;
   if (m.export_warning !== undefined) {
     $('exportWarn').textContent = m.export_warning;
     $('exportWarn').style.display = m.export_warning ? '' : 'none';
@@ -5327,7 +5515,11 @@ def load_settings():
             LOG_LEVEL_KEY: level,
             SPOOLMAN_OVERRIDE_KEY: _spoolman_override,
             EXPORT_KEY: data.get(EXPORT_KEY) if data.get(EXPORT_KEY) in EXPORT_MODES else "show",
-            EXPORT_CHOICES_KEY: export_choices(data.get(EXPORT_CHOICES_KEY))}
+            EXPORT_CHOICES_KEY: export_choices(data.get(EXPORT_CHOICES_KEY)),
+            EXPORT_STEP_PICKS: {str(h): v for h, v in data[EXPORT_STEP_PICKS].items() if v in EXPORT_STEPS}
+            if isinstance(data.get(EXPORT_STEP_PICKS), dict) else {},
+            EXPORT_STEP_AUTO: data.get(EXPORT_STEP_AUTO) if data.get(EXPORT_STEP_AUTO) in EXPORT_STEP_AUTO_CHOICES
+            else "add"}
 
 
 def printer_pa_key(settings, info):
@@ -5755,8 +5947,43 @@ if orca is not None:
                 elif command == "status":
                     info = printer_info(bundle)
                     settings = load_settings()
-                    self._post({"printer": printer_line(info), "pa_key": printer_pa_key(settings, info),
-                                "export_warning": export_step_warning(info, settings[EXPORT_KEY])})
+                    self._post(dict(export_step_state(settings, info), printer=printer_line(info),
+                                    pa_key=printer_pa_key(settings, info)))
+                    STEP_AUTO_ADD.check(bundle, settings, info, self._post)
+                elif command in ("process_steps", "process_steps_add", "save_export_step", "save_export_step_auto"):
+                    info = printer_info(bundle)
+                    settings = load_settings()
+                    note = ""
+                    if command == "save_export_step":
+                        if message.get("value") in export_step_names(info.get("printer_model") or ""):
+                            settings[EXPORT_STEP_PICKS][info.get("print_host") or ""] = message["value"]
+                            save_settings(settings)
+                    elif command == "save_export_step_auto":
+                        settings[EXPORT_STEP_AUTO] = "add" if message.get("value") else "off"
+                        save_settings(settings)
+                    presets = process_presets(bundle)
+                    step = export_step_pick(settings, info)
+                    if command == "process_steps_add":
+                        wanted = set(message.get("names") or [])
+                        done, failed = [], []
+                        for row in process_step_rows(presets, info, step):
+                            if row["name"] in wanted and row["status"] != "has":
+                                path = next(p["file"] for p in presets if p["name"] == row["name"])
+                                try:
+                                    if add_step_to_process_file(path, step):
+                                        done.append(row["name"])
+                                except Exception as error:
+                                    failed.append("%s (%s)" % (row["name"], error))
+                        log_event("info", "export_step_written", step=step, presets=done, failed=failed)
+                        presets = [dict(p, steps=p["steps"] + [step]) if p["name"] in done else p for p in presets]
+                        note = ('Added "%s" to %d process preset(s). Restart OrcaSlicer: it reads them at its '
+                                'next start.' % (step, len(done))) if done else "Nothing to add."
+                        if failed:
+                            note += " Failed: " + "; ".join(failed)
+                    self._post(dict(export_step_state(settings, info), printer=printer_line(info),
+                                    process_steps=process_step_rows(presets, info, step), step_note=note))
+                    if command == "save_export_step_auto":
+                        STEP_AUTO_ADD.check(bundle, settings, info, self._post)
                 elif command == "material_presets":
                     self._post({"material_presets": material_presets(preset_snapshot(bundle))})
                 elif command in ("log_read", "log_clear"):
@@ -5842,7 +6069,7 @@ if orca is not None:
                              "export_window": settings[EXPORT_KEY],
                              "pa_apply": settings[PA_APPLY_KEY], "pa_key": printer_pa_key(settings, info),
                              "printer": printer_line(info), "done": True,
-                             "export_warning": export_step_warning(info, settings[EXPORT_KEY]),
+                             **export_step_state(settings, info),
                              "message": "" if command == "init" else message_text}
                     if command.startswith("save_pa"):
                         reply["pa_saved"] = True
@@ -5902,8 +6129,9 @@ if orca is not None:
                     info = printer_info(bundle)
                     if ctx.msg == "printer":
                         AUTO_APPLY.host = info.get("print_host") or ""
-                    self._post({"printer": printer_line(info),
-                                "export_warning": export_step_warning(info, load_settings()[EXPORT_KEY])})
+                    settings = load_settings()
+                    self._post(dict(export_step_state(settings, info), printer=printer_line(info)))
+                    STEP_AUTO_ADD.check(bundle, settings, info, self._post)
                 elif ctx.msg == "filament" and not WORKER.syncing:
                     settings = load_settings()
                     if settings[AUTO_KEY]:
