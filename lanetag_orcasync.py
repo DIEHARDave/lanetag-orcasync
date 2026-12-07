@@ -2827,11 +2827,13 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     return True, "; ".join([head] + notes), answer
 
 
-def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=8.0):
+def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=300.0):
     """The export window; returns ("apply", {"map": {tool: lane}, "choices", "window_off"}),
     ("skip", {"choices", "window_off"}), ("cancel", reason) or ("auto", reason) when the window never
     showed within first seconds. Runs on the slicing thread: the window's callbacks only queue messages
-    (the kiln-orca review window pattern)."""
+    (the kiln-orca review window pattern). first is long: when OrcaSlicer shows its own dialog at
+    export (a slicing warning such as "floating cantilever"), the window opens only after the user
+    closes that dialog. stall counts only once the window has shown."""
     messages = queue.Queue()
     closed = threading.Event()
     beat = [time.monotonic()]
@@ -2856,8 +2858,9 @@ def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=8
             if cancelled():
                 return "cancel", "export cancelled"
             if not shown[0] and time.monotonic() - start > first:
+                log_event("info", "export_window_not_shown", waited=round(first))
                 return "auto", "the export window did not open"
-            if time.monotonic() - beat[0] > stall:
+            if shown[0] and time.monotonic() - beat[0] > stall:
                 return "cancel", "the export window stopped responding"
             try:
                 message = messages.get(timeout=0.15)
