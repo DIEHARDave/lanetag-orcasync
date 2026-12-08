@@ -114,6 +114,8 @@ Then, when you export or send G-code for that printer (printer model "U1", "Crea
 - one row per tool the file uses, with the toolhead (AD5X: IFS slot) picked for it, material first, then the closest color; change any of them;
 - **Bed leveling** and **Timelapse** on or off;
 - **Auto PA** (U1, Creator 5): only spools with no stored pressure advance (default), every used head, or off. The AD5X measures no pressure advance per head, so its window has no Auto PA and the file gets no `lanetag_auto_pa` line.
+- **Backup** (printers with full AFC: zmod_afc_full, KILN_AFC, FLSUN_AFC, U1_AFC, and LaneTag for Klipper 0.13 or later): a backup lane for each tool's lane. If that lane runs out, AFC carries on from the backup. The window starts from the backup set on the printer (see [Backup lanes](#backup-lanes)), else suggests a loaded lane with the same Spoolman filament. It writes `; lanetag_runout = lane1:lane3,lane2:none` (AFC lane names), which LaneTag for Klipper applies when the print starts. **The printer clears every backup when that print ends.**
+- **Low spool note**: when Spoolman says a lane's spool has less filament left than the tool needs, the row says so, and whether its backup covers the rest.
 
 <p>
 <img src="docs/screenshots/export-window-heads.png" alt="Export window on the Creator 5: four tools, each with the head picked for it, bed leveling, timelapse and Auto PA" width="420">
@@ -188,6 +190,10 @@ Without AFC, tools T4 and up are moved onto free tools T0–T3, as Kiln IFS Tool
 - **Timelapse:** `TIMELAPSE_TAKE_FRAME` after each layer change, when the printer has moonraker-timelapse.
 
 There is no bed leveling option, because every printer's start macro takes its own parameters.
+
+## Backup lanes
+
+On a printer with full AFC (zmod_afc_full, KILN_AFC, FLSUN_AFC, U1_AFC) and LaneTag for Klipper 0.13 or later: **Read backups** on the **LaneTag** tab lists the AFC lanes with their spool and backup lane. Change any of them, then **Set backups on the printer** sends AFC's `SET_RUNOUT` for each change and reads the result back. Backups can also be picked for one print in the [export window](#export-window-snapmaker-u1-creator-5-and-ad5x-with-zmod-ad5x-with-kiln-os-any-klipper-printer), which starts from these. The printer clears every backup when a print exported with LaneTag ends, so a backup set here lasts until the end of the next print. Zmod without full AFC, Kiln's IFS and the stock U1 pick a backup themselves (a loaded slot with the same type and color), so there is nothing to set.
 
 ## Pressure advance per printer
 

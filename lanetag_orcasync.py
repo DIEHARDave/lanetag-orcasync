@@ -2325,6 +2325,15 @@ def gcode_thumbnail(lines):
     return best
 
 
+def lane_stock(spool):
+    """{"remaining": grams left (None: not known), "filament": Spoolman filament id} of a Spoolman spool, for
+    the export window's low-spool note and its backup suggestion (a lane with the same filament)."""
+    remaining = spool.get("remaining_weight")
+    fil = spool.get("filament") or {}
+    return {"remaining": float(remaining) if isinstance(remaining, (int, float)) else None,
+            "filament": fil.get("id") if isinstance(fil.get("id"), int) else None}
+
+
 def export_lanes(moonraker):
     """The printer's lanes with the material and color of their Spoolman spool (no preset matching):
     [{"lane", "spool", "spool_name", "material", "color", "loaded"}]."""
@@ -2339,7 +2348,7 @@ def export_lanes(moonraker):
                 spool = {}
             fil = spool.get("filament") or {}
             vendor = (fil.get("vendor") or {}).get("name") or ""
-            lane.update(spool_name=" ".join(p for p in (vendor, fil.get("name") or "") if p),
+            lane.update(lane_stock(spool), spool_name=" ".join(p for p in (vendor, fil.get("name") or "") if p),
                         material=fil.get("material") or material,
                         color=normalize_color(fil.get("color_hex")) or color)
         lanes.append(lane)
@@ -2359,11 +2368,134 @@ def export_job(moonraker, lines, title, choices, printer="u1"):
     """What the export window shows: the file's tools with a lane picked for each, the lanes,
     the choices and whether the printer applies them."""
     lanes = export_lanes(moonraker)
-    return {"title": title, "printer": moonraker.url, "printer_name": EXPORT_PRINTERS.get(printer, printer),
+    return add_backups({"title": title, "printer": moonraker.url, "printer_name": EXPORT_PRINTERS.get(printer, printer),
             "lane_word": EXPORT_LANE_WORDS.get(printer, "Head"), "auto_pa": printer in EXPORT_AUTO_PA,
             "thumbnail": gcode_thumbnail(lines),
             "tools": plan_map(gcode_tools(lines), lanes), "lanes": lanes, "choices": export_choices(choices),
-            "print_setup": printer_print_setup(moonraker)}
+            "print_setup": printer_print_setup(moonraker)}, backup_info(moonraker))
+
+
+def backup_info(moonraker):
+    """{"names": AFC lane names in AFC's order, "current": {name: its backup lane name or None}} when LaneTag
+    for Klipper on the printer sets AFC backup lanes from the file ("; lanetag_runout", 0.13 and later),
+    else None (no full AFC: Zmod without zmod_afc_full, Kiln's IFS and the stock U1 pick a backup by type
+    and color themselves)."""
+    try:
+        status = lanetag_status(moonraker)
+    except RuntimeError:
+        return None
+    backup = status.get("backup_lanes") or {}
+    if not backup.get("available") or not (status.get("pressure_advance") or {}).get("print_setup"):
+        return None
+    lanes = [lane for lane in backup.get("lanes") or [] if isinstance(lane, dict) and lane.get("name")]
+    if not lanes:
+        return None
+    return {"names": [lane["name"] for lane in lanes],
+            "current": {lane["name"]: lane.get("runout") or None for lane in lanes}}
+
+
+def add_backups(job, info):
+    """job with "backup" (True when the window offers backup lanes) and, on each lane, "afc" (its AFC lane
+    name: the lane's own name when AFC has it, else AFC's lane in the same place) and "backup" (the number of
+    the lane AFC now carries on from, None for none)."""
+    job["backup"] = bool(info)
+    if not info:
+        return job
+    names = info["names"]
+    for lane in job["lanes"]:
+        own = lane.get("name")
+        lane["afc"] = own if own in names else names[lane["lane"] - 1] if 0 < lane["lane"] <= len(names) else None
+    numbers = {lane["afc"]: lane["lane"] for lane in job["lanes"] if lane.get("afc")}
+    for lane in job["lanes"]:
+        lane["backup"] = numbers.get(info["current"].get(lane.get("afc")))
+    return job
+
+
+def clean_backups(value, picks):
+    """{lane: backup lane or None} from the window's {"<tool>": "<lane>" or null}, for the lanes in picks
+    ({tool: lane}); a lane can't back itself up. Two tools on one lane: the first one's choice."""
+    backups = {}
+    value = value if isinstance(value, dict) else {}
+    for tool, lane in sorted(picks.items()):
+        if lane in backups:
+            continue
+        try:
+            backup = int(value.get(str(tool)) or 0)
+        except (TypeError, ValueError):
+            backup = 0
+        backups[lane] = backup if 1 <= backup <= 32 and backup != lane else None
+    return backups
+
+
+def auto_backups(picks, lanes):
+    """The backups with no window: each picked lane keeps the backup AFC has now (from the LaneTag tab).
+    The window starts from the same, else suggests a loaded lane with the same Spoolman filament."""
+    current = {lane["lane"]: lane.get("backup") for lane in lanes}
+    return {lane: current.get(lane) for lane in sorted(set(picks.values()))}
+
+
+def runout_line(backups, lanes):
+    """"; lanetag_runout = lane1:lane3,lane2:none" for backups ({lane: backup lane or None}), AFC names
+    from lanes (the job's, with "afc"); None when no picked lane has an AFC name."""
+    names = {lane["lane"]: lane.get("afc") for lane in lanes}
+    pairs = []
+    for lane, backup in sorted(backups.items()):
+        if names.get(lane):
+            pairs.append("%s:%s" % (names[lane], names.get(backup) or "none"))
+    return "; lanetag_runout = %s" % ",".join(pairs) if pairs else None
+
+
+def backup_text(backups, lanes, word):
+    """", backup lane 1->3" for the export's result line ("" with no backup)."""
+    pairs = ["%d->%d" % (lane, backup) for lane, backup in sorted(backups.items()) if backup]
+    return ", backup %s %s" % (word, ", ".join(pairs)) if pairs else ""
+
+
+NO_BACKUPS = ("This printer doesn't take backup lanes from LaneTag: that needs full AFC (zmod_afc_full, KILN_AFC, "
+              "FLSUN_AFC, U1_AFC) and LaneTag for Klipper 0.13 or later with print setup on. Zmod, Kiln's IFS and "
+              "the stock U1 pick a backup themselves: a loaded slot with the same type and color.")
+
+
+def backup_rows(moonraker):
+    """The LaneTag tab's Backup lanes table: {"backup_rows": the printer's lanes with "afc" and "backup"
+    (add_backups), "backup_available"}."""
+    info = backup_info(moonraker)
+    if not info:
+        return {"backup_rows": [], "backup_available": False, "message": NO_BACKUPS}
+    job = add_backups({"lanes": export_lanes(moonraker)}, info)
+    rows = [lane for lane in job["lanes"] if lane.get("afc")]
+    return {"backup_rows": rows, "backup_available": True,
+            "message": "%d lane(s), %d with a backup." % (len(rows), sum(bool(r["backup"]) for r in rows))}
+
+
+def apply_backup_rows(moonraker, picks):
+    """Send AFC's SET_RUNOUT for each lane whose backup changed; picks [{"lane", "backup" (None: none)}].
+    Returns backup_rows' reply, read back from the printer, with what was sent."""
+    current = backup_rows(moonraker)
+    if not current["backup_available"]:
+        return current
+    rows = {row["lane"]: row for row in current["backup_rows"]}
+    sent = []
+    for pick in picks if isinstance(picks, list) else []:
+        try:
+            lane, backup = int(pick.get("lane")), int(pick.get("backup") or 0) or None
+        except (AttributeError, TypeError, ValueError):
+            continue
+        row = rows.get(lane)
+        if row is None or backup == lane or (backup and backup not in rows) or backup == row["backup"]:
+            continue
+        name = rows[backup]["afc"] if backup else "NONE"
+        moonraker.gcode("SET_RUNOUT LANE=%s RUNOUT=%s" % (row["afc"], name))
+        sent.append("%s->%s" % (row["afc"], name.lower()))
+    reply = backup_rows(moonraker)
+    after = {row["lane"]: row["backup"] for row in reply["backup_rows"]}
+    wanted = {int(p["lane"]): int(p.get("backup") or 0) or None for p in picks
+              if isinstance(p, dict) and str(p.get("lane", "")).isdigit()}
+    refused = [str(lane) for lane, backup in wanted.items() if lane in after and after[lane] != backup]
+    reply["message"] = ("Sent %s." % ", ".join(sent) if sent else "Nothing changed.") + (
+        " AFC did not take lane(s) %s: see the printer's console." % ", ".join(refused) if refused else "")
+    reply["error"] = bool(refused)
+    return reply
 
 
 def print_option_lines(picks, choices, auto_pa=True):
@@ -2530,6 +2662,7 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
     if not job["tools"]:
         return True, "no tools used: file unchanged", None
     picks = {row["tool"]: row["lane"] for row in job["tools"] if row["lane"]}
+    backups = auto_backups(picks, job["lanes"])
     answer = None
     if review is not None:
         action, data = review(job, lambda: export_job(moonraker, lines, job["title"], choices, printer))
@@ -2550,9 +2683,13 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
         if action == "skip":
             return True, "export window skipped: file unchanged", answer
         picks = clean_picks(data.get("map"), {row["tool"] for row in job["tools"]})
+        backups = clean_backups(data.get("backup"), picks)
         choices = answer["choices"]
     choices = export_choices(choices)
     option_lines = print_option_lines(picks, choices, job["auto_pa"])
+    runout = runout_line(backups, job["lanes"]) if job.get("backup") else None
+    if runout:
+        option_lines.append(runout)
     with open(path, "w", encoding="utf-8", newline="") as handle:
         out = write_print_options(lines, option_lines)
         if printer in ZMOD_EXPORTS:  # Zmod
@@ -2563,6 +2700,8 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
     text = ", ".join("T%d->%s %d" % (tool, word, lane) for tool, lane in sorted(picks.items()))
     note = "" if job["print_setup"] else " (LaneTag for Klipper on the printer does not apply them yet: update it)"
     auto_pa = ", auto PA %s" % choices["auto_pa"] if job["auto_pa"] else ""
+    if runout:
+        text += backup_text(backups, job["lanes"], word)
     return True, "%s; bed leveling %s, timelapse %s%s%s" % (
         text or "no tool map", "on" if choices["bed_level"] else "off",
         "on" if choices["timelapse"] else "off", auto_pa, note), answer
@@ -2736,7 +2875,8 @@ def kiln_apply_options(lines, level=None, timelapse=None, adaptive=None):
 
 
 def kiln_spool(moonraker, spool_id):
-    """(spool name, material, color) of a Spoolman spool, blanks when Spoolman can't say."""
+    """(spool name, material, color, stock) of a Spoolman spool, blanks when Spoolman can't say; stock is
+    lane_stock's."""
     try:
         spool = moonraker.spoolman("/v1/spool/%d" % spool_id, missing_ok=True) or {}
     except RuntimeError:
@@ -2744,7 +2884,7 @@ def kiln_spool(moonraker, spool_id):
     fil = spool.get("filament") or {}
     vendor = (fil.get("vendor") or {}).get("name") or ""
     return (" ".join(p for p in (vendor, fil.get("name") or "") if p), fil.get("material") or "",
-            normalize_color(fil.get("color_hex")))
+            normalize_color(fil.get("color_hex")), lane_stock(spool))
 
 
 def kiln_printer(moonraker, objects, platform="kiln"):
@@ -2804,8 +2944,9 @@ def kiln_printer(moonraker, objects, platform="kiln"):
                                   "spool": spool, "spool_name": ""})
     for lane in info["lanes"]:
         if lane["spool"]:
-            name, material, color = kiln_spool(moonraker, lane["spool"])
-            lane.update(spool_name=name, material=material or lane["material"], color=color or lane["color"])
+            name, material, color, stock = kiln_spool(moonraker, lane["spool"])
+            lane.update(stock, spool_name=name, material=material or lane["material"],
+                        color=color or lane["color"])
     info["extras"] = kiln_extras(moonraker, objects)
     return info
 
@@ -2878,11 +3019,11 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
             and (adaptive is not None or extras["adaptive"] is not None),
             "timelapse": extras["timelapse"] is not None}
     lanes = [dict(lane) for lane in info["lanes"]]
-    return {"title": title, "printer": moonraker.url, "printer_name": "Kiln" if kiln else "Klipper",
+    return add_backups({"title": title, "printer": moonraker.url, "printer_name": "Kiln" if kiln else "Klipper",
             "lane_word": "Lane" if info["afc"] or not kiln else "Slot", "auto_pa": False, "show": show,
             "timelapse_off": extras["timelapse"] is False, "thumbnail": gcode_thumbnail(lines),
             "tools": plan_map(gcode_tools(lines), lanes), "lanes": lanes, "choices": choices,
-            "print_setup": True, "info": info}
+            "print_setup": True, "info": info}, backup_info(moonraker) if info["afc"] else None)
 
 
 def kiln_map_lines(picks, tools, info):
@@ -2942,6 +3083,7 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     if not job["tools"]:
         return True, "no tools used: file unchanged", None
     picks = {row["tool"]: row["lane"] for row in job["tools"] if row["lane"]}
+    backups = auto_backups(picks, job["lanes"])
     choices, answer, action = job["choices"], None, "auto"
     if review is not None:
         def refresh():
@@ -2959,6 +3101,7 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
             answer = {"choices": choices, "window_off": bool(data.get("window_off"))}
             if action == "apply":
                 picks = clean_picks(data.get("map"), {row["tool"] for row in job["tools"]})
+                backups = clean_backups(data.get("backup"), picks)
     unknown = platform == "klipper" and not info["afc"] and not any(lane["loaded"] for lane in info["lanes"])
     if action == "auto" and not unknown:  # automatic picks (no window, or it never showed); a toolhead
         # whose spool the printer doesn't know (no reader scan, no active spool) can't be checked
@@ -2993,6 +3136,9 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
         mark = KILN_MARK if platform == "kiln" else KLIPPER_MARK
         block = ["%s start (%s map from %s)%s" % (mark, "AFC lane" if job["info"]["afc"] else "IFS slot",
                                                    moonraker.url, newline)]
+        runout = runout_line(backups, job["lanes"]) if job.get("backup") else None
+        if runout:  # LaneTag for Klipper reads it at print start (in the file's first 64 KB)
+            out.append(runout + "\n")
         block += [line.rstrip("\n") + newline for line in out] + ["%s end%s" % (mark, newline)]
         at = 1 if lines and lines[0].startswith(";") else 0  # keep the first line first
         if out:  # one toolhead: no block
@@ -3001,6 +3147,8 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
         if job["info"]["afc"] or platform == "kiln":
             text = ", ".join("T%d->%s %s" % (t, word, job["info"]["names"].get(lane, lane) if job["info"]["afc"]
                                              else lane) for t, lane in sorted(picks.items()))
+            if runout:
+                text += backup_text(backups, job["lanes"], word)
         else:
             head = job["lanes"][0] if job["lanes"] else {}
             text = "one toolhead: %s" % (head.get("spool_name") or head.get("material") or "spool not known, not checked")
@@ -3012,7 +3160,8 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
 
 
 def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=300.0, reopen=(10.0, 20.0, 40.0)):
-    """The export window; returns ("apply", {"map": {tool: lane}, "choices", "window_off"}),
+    """The export window; returns ("apply", {"map": {tool: lane}, "backup": {tool: lane or None}, "choices",
+    "window_off"}),
     ("skip", {"choices", "window_off"}), ("cancel", reason) or ("auto", reason) when the window never
     showed within first seconds. Runs on the slicing thread: the window's callbacks only queue messages
     (the kiln-orca review window pattern). first is long: when OrcaSlicer shows its own dialog at
@@ -3038,7 +3187,7 @@ def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=3
     def open_window():
         event = threading.Event()  # per window: closing a blank one on purpose is not a cancel
         handle = ui.create_window(html=EXPORT_HTML, title=title, width=620,
-                                  height=min(900, 420 + 64 * len(job["tools"])), style=ui.WINDOW_MODAL,
+                                  height=min(900, 440 + (100 if job.get("backup") else 64) * len(job["tools"])), style=ui.WINDOW_MODAL,
                                   on_message=on_message, on_close=event.set)
         return handle, event, time.monotonic()
     window, closed, opened = open_window()
@@ -3078,6 +3227,7 @@ def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=3
                 if action == "apply" and not isinstance(message.get("map"), dict):
                     continue
                 return action, {"map": message.get("map") if action == "apply" else None,
+                                "backup": message.get("backup") if action == "apply" else None,
                                 "choices": message.get("choices"), "window_off": bool(message.get("window_off"))}
     finally:
         window.close()
@@ -3111,6 +3261,7 @@ background:repeating-linear-gradient(45deg,var(--line) 0 3px,transparent 3px 6px
 .t{font-weight:600}.sub{color:var(--dim);font-size:12px}
 select{flex:1;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--bg);
 color:var(--fg);font:inherit}
+.bak{grid-column:2}.bak .lbl{color:var(--dim);font-size:12px;width:52px;flex:none}
 .note{grid-column:1/-1;font-size:12px;color:var(--warn)}.note.bad{color:var(--bad)}.note:empty{display:none}
 footer{padding:10px 18px 16px;border-top:1px solid var(--line)}
 .opts{display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
@@ -3147,7 +3298,7 @@ these choices; turn it back on on the LaneTag tab)</label>
 <button id="apply" class="primary" disabled>Continue</button></div>
 </footer>
 <script>
-let job=null,sel={},busy=true;
+let job=null,sel={},bak={},touched={},busy=true;
 const $=id=>document.getElementById(id);
 function post(m){window.orca.postMessage(m);}
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;
@@ -3161,6 +3312,12 @@ function fit(want,have){const plain=s=>{s=(s||'').toUpperCase().trim();return s.
  want=plain(want);have=plain(have);
  const base=s=>s.split(/[-+ _]/)[0];if(!have)return 2;if(!want||want===have)return 0;
  return base(want)===base(have)?1:3;}
+// Backup lane (AFC printers): AFC's current backup for the picked lane, else a loaded lane with the same
+// Spoolman filament. A choice the user made stays when the lane pick changes.
+function bakDefault(n){const cur=lane(n);if(!cur)return null;
+ if(cur.backup&&cur.backup!==n&&lane(cur.backup)&&lane(cur.backup).loaded)return cur.backup;
+ if(cur.filament==null)return null;
+ const same=job.lanes.find(l=>l.lane!==n&&l.loaded&&l.afc&&l.filament===cur.filament);return same?same.lane:null;}
 function choices(){return {bed_level:$('bed_level').checked,timelapse:$('timelapse').checked,
  auto_pa:$('auto_pa').value,adaptive:$('adaptive').value==='1'};}
 function render(){
@@ -3182,20 +3339,41 @@ function render(){
   s.value=sel[t]?String(sel[t]):'';s.disabled=busy;
   s.onchange=()=>{sel[t]=s.value?Number(s.value):null;render();};
   const cur=sel[t]?lane(sel[t]):null;pick.append(sw(cur&&cur.color),s);
+  let bk=null,bkRow=null;
+  if(job.backup&&cur){
+   if(!touched[t])bak[t]=bakDefault(cur.lane);
+   if(bak[t]===cur.lane)bak[t]=null;
+   bk=bak[t]?lane(bak[t]):null;
+   bkRow=el('div','pick bak');const b=el('select');b.title='If this '+word().toLowerCase()+
+    ' runs out, AFC carries on from the backup. Backups are cleared when the print ends.';
+   const no=el('option',null,'No backup');no.value='';b.append(no);
+   for(const l of job.lanes){if(l.lane===cur.lane||!l.afc)continue;
+    const o=el('option',null,laneText(l));o.value=String(l.lane);o.disabled=!l.loaded;b.append(o);}
+   b.value=bak[t]?String(bak[t]):'';b.disabled=busy;
+   b.onchange=()=>{bak[t]=b.value?Number(b.value):null;touched[t]=true;render();};
+   bkRow.append(el('span','lbl','Backup'),sw(bk&&bk.color),b);}
   const note=el('div','note'),w=[];
   if(!cur){note.textContent='Pick a '+word().toLowerCase()+' with filament';note.className='note bad';ok=false;}
   else{const k=fit(f.type,cur.material);
    if(k===3)w.push('Material differs: '+(f.type||'?')+' → '+cur.material);
    else if(k===1)w.push('Same family: '+cur.material);else if(k===2)w.push(word()+' material not set');
    if(count[sel[t]]>1)w.push('Shared '+word().toLowerCase()+': '+count[sel[t]]+' tools print from it');
+   if(f.grams!=null&&cur.remaining!=null&&f.grams>cur.remaining){
+    const left=cur.remaining+(bk&&bk.remaining!=null?bk.remaining:0);
+    w.push('Spool has '+Math.round(cur.remaining)+' g left, this print needs '+Math.round(f.grams)+' g'+
+     (bk?(left>=f.grams?' · backup takes over':' · not enough with the backup either'):
+      job.backup?' · pick a backup':''));}
+   if(bk&&fit(f.type,bk.material)===3)w.push('Backup material differs: '+bk.material);
    note.textContent=w.join(' · ');}
-  row.append(tool,pick,note);rows.append(row);}
+  row.append(tool,pick);if(bkRow)row.append(bkRow);row.append(note);rows.append(row);}
  ['bed_level','adaptive','timelapse','auto_pa','off'].forEach(id=>$(id).disabled=busy);
  $('apply').disabled=busy||!ok;$('skip').disabled=busy;$('refresh').disabled=busy;
  if(!busy){$('status').className=job.print_setup?'':'bad';
   $('status').textContent=!job.print_setup?
    'LaneTag for Klipper on this printer does not apply these choices yet: update it.':
-   ok?'Check the '+word().toLowerCase()+'s, then Continue.':'Pick a '+word().toLowerCase()+' for every tool first.';}
+   ok?'Check the '+word().toLowerCase()+'s, then Continue.'+(job.backup?
+    ' Backups apply to this print only: the printer clears them when it ends.':''):
+   'Pick a '+word().toLowerCase()+' for every tool first.';}
  const sh=job.show||{};$('auto_pa_opt').hidden=job.auto_pa===false;
  $('bed_level_opt').hidden=sh.bed_level===false;$('timelapse_opt').hidden=sh.timelapse===false;
  $('adaptive_opt').hidden=!sh.adaptive||!$('bed_level').checked;
@@ -3203,14 +3381,14 @@ function render(){
   $('status').textContent="Timelapse is off in the printer's timelapse settings: no video is made.";}
 }
 window.orca.onMessage(m=>{
- if(m.kind==='job'){job=m.job;sel={};for(const f of job.tools)sel[String(f.tool)]=f.lane;
+ if(m.kind==='job'){job=m.job;sel={};bak={};touched={};for(const f of job.tools)sel[String(f.tool)]=f.lane;
   const c=job.choices||{};$('bed_level').checked=!!c.bed_level;$('timelapse').checked=!!c.timelapse;
   $('auto_pa').value=c.auto_pa||'missing';$('adaptive').value=c.adaptive?'1':'0';busy=false;render();}
  else if(m.kind==='error'){busy=false;render();$('status').textContent=m.text;$('status').className='bad';}
 });
-$('apply').onclick=()=>{const map={};for(const t in sel)if(sel[t])map[t]=sel[t];busy=true;render();
- $('status').textContent='Writing the file...';
- post({action:'apply',map:map,choices:choices(),window_off:$('off').checked});};
+$('apply').onclick=()=>{const map={},backup={};for(const t in sel)if(sel[t]){map[t]=sel[t];backup[t]=bak[t]||null;}
+ busy=true;render();$('status').textContent='Writing the file...';
+ post({action:'apply',map:map,backup:backup,choices:choices(),window_off:$('off').checked});};
 $('skip').onclick=()=>{busy=true;render();post({action:'skip',choices:choices(),window_off:$('off').checked});};
 $('cancel').onclick=()=>post({action:'cancel'});
 $('bed_level').onchange=render;$('timelapse').onchange=render;
@@ -3535,6 +3713,16 @@ spool's settings. Do it before slicing.</p>
   <button id="mapApply" disabled>Apply presets, keep colors</button></div>
 <table id="mapTable" hidden><thead><tr><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
 <div class="status" id="plateMapStatus"></div>
+
+<h2>Backup lanes</h2>
+<p class="note">On a printer with full AFC: when a lane runs out, AFC carries on from its backup lane. Set a
+backup for each lane here, or for one print in the export window, which starts from what is set here. <b>The
+printer clears every backup when a print exported with LaneTag ends</b>, so a backup lasts until the end of
+the next print. Needs LaneTag for Klipper 0.13 or later on the printer.</p>
+<div class="row"><button id="backupRead">Read backups</button>
+  <button id="backupApply" disabled>Set backups on the printer</button></div>
+<table id="backupTable" hidden><thead><tr><th>Lane</th><th>Spool</th><th>Backup lane</th></tr></thead><tbody></tbody></table>
+<div class="status" id="backupStatus"></div>
 <p class="note">Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS; any other Klipper printer): at export, pick the
 head or lane for each tool, bed leveling, timelapse and auto PA. Add the LaneTag export step to the print preset's
 Plugins list; its Config holds the step's own settings. <b>The U1 and Zmod windows need LaneTag for Klipper 0.9 or
@@ -3672,12 +3860,13 @@ when you report a problem.</p>
 const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Each command reports in its own section.
-const SECTION = {sync: 'syncStatus', map_plate: 'plateMapStatus', map_apply: 'plateMapStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_replaced: 'missStatus', delete_replaced: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
+const SECTION = {sync: 'syncStatus', map_plate: 'plateMapStatus', map_apply: 'plateMapStatus', backup_read: 'backupStatus', backup_apply: 'backupStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_replaced: 'missStatus', delete_replaced: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
                  settings_scan: 'settingsStatus', settings_apply: 'settingsStatus', pa_read: 'paStatus', pa_write: 'paStatus'};
 let missing = [], replaced = [], replEvery = false, ids = [], settingsRows = [], settingsDir = '', paRows = [], busy = false, last = 'sync';
 function setBusy(value) {
   busy = value;
-  ['sync', 'mapPlate', 'scan', 'scanRepl', 'scanAll', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
+  $('backupApply').disabled = value || !backupRows.length;
+  ['sync', 'mapPlate', 'backupRead', 'scan', 'scanRepl', 'scanAll', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
   $('deleteRepl').disabled = value || !replaced.length;
   $('mapApply').disabled = value || !mapRows.some(r => r.lane != null);
   $('paWrite').disabled = value || !paRows.some(r => r.filament_id != null);
@@ -3695,6 +3884,8 @@ $('sync').onclick = () => send('sync');
 $('mapPlate').onclick = () => send('map_plate');
 const mapPicks = () => mapRows.filter(r => r.lane != null).map(r => ({slot: r.slot, lane: r.lane}));
 $('mapApply').onclick = () => send('map_apply', {picks: mapPicks()});
+$('backupRead').onclick = () => send('backup_read');
+$('backupApply').onclick = () => send('backup_apply', {picks: backupRows.map(r => ({lane: r.lane, backup: r.backup}))});
 $('exportWindow').onchange = () => orca.postMessage({command: 'save_export_window', value: $('exportWindow').value});
 $('stepPick').onchange = () => orca.postMessage({command: 'save_export_step', value: $('stepPick').value});
 $('stepAuto').onchange = () => orca.postMessage({command: 'save_export_step_auto', value: $('stepAuto').checked});
@@ -3968,6 +4159,26 @@ $('writeIds').onclick = () => {
 let syncRows = [], mapRows = [], mapLanes = [];
 const chip = c => c ? '<span class="chip" style="background:' + esc(c) + '"></span>' : '';
 function laneLabel(l) { return 'Lane ' + l.lane + (l.loaded ? ' · ' + (l.material || '?') : ' · empty'); }
+// Backup lanes: one row per AFC lane, its backup a dropdown (another lane with filament, or none).
+let backupRows = [];
+function renderBackups(rows) {
+  backupRows = rows || [];
+  $('backupTable').hidden = !backupRows.length;
+  $('backupTable').tBodies[0].innerHTML = backupRows.map(r => {
+    const options = '<option value="">No backup</option>' + backupRows.filter(l => l.lane !== r.lane).map(l =>
+      '<option value="' + l.lane + '"' + (l.lane === r.backup ? ' selected' : '') + (l.loaded ? '' : ' disabled') + '>' +
+      esc(laneLabel(l) + (l.spool_name ? ' · ' + l.spool_name : '')) + '</option>').join('');
+    const left = r.remaining != null ? ' <span class="dim">' + Math.round(r.remaining) + ' g left</span>' : '';
+    return '<tr><td>' + esc(r.afc) + '</td><td>' + chip(r.color) + esc(r.spool_name || r.material || (r.loaded ? '?' : 'empty')) +
+      left + '</td><td><select data-lane="' + r.lane + '">' + options + '</select></td></tr>';
+  }).join('');
+  $('backupApply').disabled = busy || !backupRows.length;
+}
+$('backupTable').onchange = e => {
+  const sel = e.target.closest('select');
+  const r = sel && backupRows.find(x => String(x.lane) === sel.dataset.lane);
+  if (r) r.backup = sel.value === '' ? null : Number(sel.value);
+};
 // One row per plate slot; the lane is a dropdown, so a pick can be changed before Apply.
 function renderMap(rows, lanes, results) {
   if (rows) mapRows = rows;
@@ -4113,6 +4324,7 @@ orca.onMessage(m => {
     renderMap(m.map_rows, m.map_lanes);
   }
   if (m.map_applied) renderMap(null, null, m.map_applied);
+  if (m.backup_rows) renderBackups(m.backup_rows);
   if (m.stock) {
     syncRows.forEach(r => { if (r.spool === m.stock.spool) Object.assign(r, m.stock); });
     renderSync(syncRows);
@@ -5660,6 +5872,14 @@ def run_command(worker, command, message, snap):
             log_event("info", "map_apply", host=snap.get("print_host"),
                       rows=["%s<-lane %s: %s" % (r["slot"], r["lane"], r["status"]) for r in rows])
             return {"map_applied": rows, "message": "%d slot(s) got their lane's preset; plate colors kept." % changed}
+        if command == "backup_read":
+            return backup_rows(moonraker)
+        if command == "backup_apply":
+            reply = apply_backup_rows(moonraker, message.get("picks") or [])
+            log_event("info", "backup_apply", host=snap.get("print_host"), message=reply["message"])
+            if reply.pop("error", False):
+                reply = dict(reply, error=reply["message"])
+            return reply
         if command == "set_remaining":
             spool_id, grams = int(message.get("spool")), float(str(message.get("grams")).replace(",", "."))
             if not 0 <= grams < 100000:
@@ -5900,7 +6120,7 @@ def spoolman_test(base):
 WORKER = Worker()
 AFTER_SYNC = AfterOrcaSync(WORKER)
 AUTO_APPLY = AutoApply(WORKER)
-JOB_COMMANDS = ("sync", "map_plate", "map_apply", "set_remaining", "scan", "create", "scan_replaced",
+JOB_COMMANDS = ("sync", "map_plate", "map_apply", "backup_read", "backup_apply", "set_remaining", "scan", "create", "scan_replaced",
                 "delete_replaced", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
                 "pa_read", "pa_write", "pa_link", "pa_setup")
 PA_COMMANDS = ("pa_read", "pa_write", "pa_link", "pa_setup")
