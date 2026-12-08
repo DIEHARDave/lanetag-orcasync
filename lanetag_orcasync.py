@@ -2385,7 +2385,10 @@ def backup_info(moonraker):
     except RuntimeError:
         return None
     backup = status.get("backup_lanes") or {}
-    if not backup.get("available") or not (status.get("pressure_advance") or {}).get("print_setup"):
+    # the print setup switch alone: "print_setup" is also false where the platform applies no other
+    # print options (Kiln, other Klipper printers), yet backups apply on every platform
+    pa = status.get("pressure_advance") or {}
+    if not backup.get("available") or not pa.get("print_setup_enabled", pa.get("print_setup")):
         return None
     lanes = [lane for lane in backup.get("lanes") or [] if isinstance(lane, dict) and lane.get("name")]
     if not lanes:
