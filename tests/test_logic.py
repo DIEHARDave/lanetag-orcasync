@@ -1285,6 +1285,43 @@ class ExportTest(unittest.TestCase):
                                             first=0.2)
         self.assertEqual(action, "auto")
 
+    def test_dialog_reopens_a_blank_window(self):
+        """WebView2 sometimes never loads the page: the window is closed and opened again, and closing
+        the blank one is not taken as a cancel."""
+        class Win:
+            def __init__(self, on_message, on_close, blank):
+                self.on_message, self.on_close, self.blank, self.open = on_message, on_close, blank, True
+
+            def post(self, message):
+                if message.get("kind") == "job":
+                    self.on_message({"action": "apply", "map": {"0": 1}, "choices": {}})
+
+            def is_open(self):
+                return self.open
+
+            def close(self):
+                self.open = False
+                self.on_close()
+
+        class UI:
+            WINDOW_MODAL = 1
+
+            def __init__(self):
+                self.wins = []
+
+            def create_window(self, html, title, width, height, style, on_message, on_close):
+                win = Win(on_message, on_close, blank=not self.wins)
+                self.wins.append(win)
+                if not win.blank:
+                    on_message({"action": "ready"})
+                return win
+        ui = UI()
+        action, data = osp.export_dialog(ui, {"tools": [{"tool": 0}]}, lambda: None, reopen=(0.2,))
+        self.assertEqual(action, "apply")
+        self.assertEqual(data["map"], {"0": 1})
+        self.assertEqual(len(ui.wins), 2)
+        self.assertFalse(ui.wins[0].open)
+
     def test_export_step_warning(self):
         c5 = {"printer": "C5", "printer_model": "Flashforge Creator 5 Pro"}
         self.assertIn('"LaneTag Zmod export"', osp.export_step_warning(dict(c5, steps=[])))

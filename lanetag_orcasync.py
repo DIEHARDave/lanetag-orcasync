@@ -3011,15 +3011,17 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     return True, "; ".join([head] + notes), answer
 
 
-def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=300.0):
+def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=300.0, reopen=(10.0, 20.0, 40.0)):
     """The export window; returns ("apply", {"map": {tool: lane}, "choices", "window_off"}),
     ("skip", {"choices", "window_off"}), ("cancel", reason) or ("auto", reason) when the window never
     showed within first seconds. Runs on the slicing thread: the window's callbacks only queue messages
     (the kiln-orca review window pattern). first is long: when OrcaSlicer shows its own dialog at
     export (a slicing warning such as "floating cantilever"), the window opens only after the user
-    closes that dialog. stall counts only once the window has shown."""
+    closes that dialog. stall counts only once the window has shown.
+    WebView2 sometimes leaves a new window blank: the page never loads, so it never sends "ready".
+    OrcaSlicer has no reload call, so a window still not ready after each reopen delay is closed and
+    a fresh one opened."""
     messages = queue.Queue()
-    closed = threading.Event()
     beat = [time.monotonic()]
     shown = [False]
     start = time.monotonic()
@@ -3032,9 +3034,15 @@ def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=3
                 return
         messages.put(message)
     title = "LaneTag: %s print" % (job.get("printer_name") or "Snapmaker U1")
-    window = ui.create_window(html=EXPORT_HTML, title=title, width=620,
-                              height=min(900, 420 + 64 * len(job["tools"])), style=ui.WINDOW_MODAL,
-                              on_message=on_message, on_close=closed.set)
+
+    def open_window():
+        event = threading.Event()  # per window: closing a blank one on purpose is not a cancel
+        handle = ui.create_window(html=EXPORT_HTML, title=title, width=620,
+                                  height=min(900, 420 + 64 * len(job["tools"])), style=ui.WINDOW_MODAL,
+                                  on_message=on_message, on_close=event.set)
+        return handle, event, time.monotonic()
+    window, closed, opened = open_window()
+    delays = list(reopen)
     try:
         while True:
             if closed.is_set() or not window.is_open():
@@ -3044,6 +3052,11 @@ def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=3
             if not shown[0] and time.monotonic() - start > first:
                 log_event("info", "export_window_not_shown", waited=round(first))
                 return "auto", "the export window did not open"
+            if not shown[0] and delays and time.monotonic() - opened > delays[0]:
+                log_event("info", "export_window_reopen", waited=round(delays.pop(0)))
+                window.close()
+                window, closed, opened = open_window()
+                continue
             if shown[0] and time.monotonic() - beat[0] > stall:
                 return "cancel", "the export window stopped responding"
             try:
