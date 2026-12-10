@@ -3710,11 +3710,12 @@ tick them.</p>
 <p class="note">Syncs presets but keeps the plate's colors. Plate ready, but its colors don't match the lanes? Untick
 both Direct Sync boxes above, so nothing changes the slots. At export, the export window sends each tool to the
 lane that holds its filament. Find lanes shows those picks here and changes nothing. Apply presets, keep colors
-then gives each slot the preset of the spool in its lane, keeping the plate's color, so the print uses that
-spool's settings. Do it before slicing.</p>
+then gives each ticked slot the preset of the spool in its lane, keeping the plate's color, so the print uses that
+spool's settings. Untick a slot to leave its preset alone, for example a filament this plate doesn't use that
+isn't loaded yet. Do it before slicing.</p>
 <div class="row"><button id="mapPlate">Find lanes</button>
   <button id="mapApply" disabled>Apply presets, keep colors</button></div>
-<table id="mapTable" hidden><thead><tr><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
+<table id="mapTable" hidden><thead><tr><th title="Ticked slots get their lane's preset">Apply</th><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
 <div class="status" id="plateMapStatus"></div>
 
 <h2>Backup lanes</h2>
@@ -3871,7 +3872,7 @@ function setBusy(value) {
   $('backupApply').disabled = value || !backupRows.length;
   ['sync', 'mapPlate', 'backupRead', 'scan', 'scanRepl', 'scanAll', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
   $('deleteRepl').disabled = value || !replaced.length;
-  $('mapApply').disabled = value || !mapRows.some(r => r.lane != null);
+  $('mapApply').disabled = value || !mapRows.some(mapPicked);
   $('paWrite').disabled = value || !paRows.some(r => r.filament_id != null);
   $('applySettings').disabled = value || !settingsRows.some(settingsChanges);
   $('create').disabled = value || !missing.length;
@@ -3885,7 +3886,9 @@ function send(command, extra) {
 }
 $('sync').onclick = () => send('sync');
 $('mapPlate').onclick = () => send('map_plate');
-const mapPicks = () => mapRows.filter(r => r.lane != null).map(r => ({slot: r.slot, lane: r.lane}));
+// A slot is applied when it has a lane and its Apply box is ticked.
+const mapPicked = r => r.lane != null && r.apply !== false;
+const mapPicks = () => mapRows.filter(mapPicked).map(r => ({slot: r.slot, lane: r.lane}));
 $('mapApply').onclick = () => send('map_apply', {picks: mapPicks()});
 $('backupRead').onclick = () => send('backup_read');
 $('backupApply').onclick = () => send('backup_apply', {picks: backupRows.map(r => ({lane: r.lane, backup: r.backup}))});
@@ -4184,7 +4187,7 @@ $('backupTable').onchange = e => {
 };
 // One row per plate slot; the lane is a dropdown, so a pick can be changed before Apply.
 function renderMap(rows, lanes, results) {
-  if (rows) mapRows = rows;
+  if (rows) mapRows = rows.map(r => Object.assign({apply: r.lane != null}, r));
   if (lanes) mapLanes = lanes;
   const done = {};
   (results || []).forEach(r => done[r.slot] = r.status);
@@ -4196,17 +4199,26 @@ function renderMap(rows, lanes, results) {
     const left = lane && lane.percent != null ? ' <span class="' + (lane.low ? 'low' : 'dim') + '">' + lane.percent + '% left</span>' : '';
     const spool = lane ? chip(lane.color) + esc(lane.spool_name || (lane.spool ? '#' + lane.spool : lane.material || '—')) + left +
       (lane.preset ? '<div class="dim">' + esc(lane.preset) + '</div>' : lane.status ? '<div class="dim">' + esc(lane.status) + '</div>' : '') : '—';
-    const note = done[r.slot] !== undefined ? esc(done[r.slot]) : '<span' + (r.warn ? ' class="low"' : '') + '>' + esc(r.note) + '</span>';
-    return '<tr><td>' + r.slot + '</td><td>' + chip(r.color) + esc(r.type || '?') + '<div class="dim">' + esc(r.preset) +
+    const note = done[r.slot] !== undefined ? esc(done[r.slot]) : r.lane != null && !r.apply ? '<span class="dim">Unticked: preset kept</span>' :
+      '<span' + (r.warn ? ' class="low"' : '') + '>' + esc(r.note) + '</span>';
+    const tick = '<input type="checkbox" data-apply="' + r.slot + '"' + (mapPicked(r) ? ' checked' : '') + (r.lane == null ? ' disabled' : '') + '>';
+    return '<tr><td>' + tick + '</td><td>' + r.slot + '</td><td>' + chip(r.color) + esc(r.type || '?') + '<div class="dim">' + esc(r.preset) +
       '</div></td><td><select data-slot="' + r.slot + '">' + options + '</select></td><td>' + spool + '</td><td>' + note + '</td></tr>';
-  }).join('') || '<tr><td colspan="5" class="dim">No filament slots</td></tr>';
-  $('mapApply').disabled = busy || !mapRows.some(r => r.lane != null);
+  }).join('') || '<tr><td colspan="6" class="dim">No filament slots</td></tr>';
+  $('mapApply').disabled = busy || !mapRows.some(mapPicked);
 }
 $('mapTable').onchange = e => {
+  const box = e.target.closest('input[data-apply]');
+  if (box) {
+    const r = mapRows.find(x => String(x.slot) === box.dataset.apply);
+    if (r) r.apply = box.checked;
+    renderMap();
+    return;
+  }
   const sel = e.target.closest('select');
   if (!sel) return;
   const r = mapRows.find(x => String(x.slot) === sel.dataset.slot);
-  if (r) { r.lane = sel.value === '' ? null : Number(sel.value); r.note = 'picked by hand'; r.warn = false; }
+  if (r) { r.lane = sel.value === '' ? null : Number(sel.value); r.apply = r.lane != null; r.note = 'picked by hand'; r.warn = false; }
   renderMap();
 };
 function stockCell(r) {
