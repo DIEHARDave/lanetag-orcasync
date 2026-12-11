@@ -2005,6 +2005,8 @@ def apply_map_presets(moonraker, snap, picks):
 EXPORT_KEY = "export_window"  # settings: show | auto (no window, last choices) | off
 EXPORT_MODES = ("show", "auto", "off")
 EXPORT_CHOICES_KEY = "export_choices"
+EXPORT_KLIPPER_CHOICES_KEY = "export_choices_klipper"  # the Klipper step's own last choices, None before the first:
+# leveling turned off on another printer must not take the bed mesh out of these prints
 AUTO_PA_CHOICES = ("missing", "always", "off")
 EXPORT_DEFAULTS = {"bed_level": True, "timelapse": False, "auto_pa": "missing"}
 PRINT_OPTION_RE = re.compile(r"^;\s*lanetag_[a-z_]+\s*=")
@@ -2725,6 +2727,9 @@ KILN_MARK = "; lanetag-kiln"
 KLIPPER_MARK = "; lanetag-klipper"  # LaneTag Klipper export (AFC lanes on any other Klipper printer)
 KILN_MARKS = (KILN_MARK, KLIPPER_MARK, "; kiln-orca")  # an earlier Kiln IFS Tool Map block is replaced too
 KILN_START_LINE = re.compile(r"^\s*PRINT_START\b", re.IGNORECASE)
+# Other Klipper printers: the start macro goes by either name, and the start G-code may probe by itself.
+KLIPPER_START_LINE = re.compile(r"^\s*(PRINT_START|START_PRINT)\b", re.IGNORECASE)
+KLIPPER_MESH_LINE = re.compile(r"^\s*(BED_MESH_CALIBRATE|G29)(?![\w.])", re.IGNORECASE)
 KILN_FRAME_LINE = re.compile(r"^\s*TIMELAPSE_TAKE_FRAME\b", re.IGNORECASE)
 
 
@@ -2832,12 +2837,52 @@ def kiln_strip_previous(lines):
     return out
 
 
-def kiln_file_options(lines):
+def klipper_start_params(moonraker, objects):
+    """{start macro: which of LEVEL and ADAPTIVE it reads}, e.g. {"PRINT_START": {"ADAPTIVE"}}, from the macro
+    text in Klipper's config. Klipper upper-cases parameter names, so only upper case counts."""
+    names = [o.split(" ", 1)[1] for o in objects
+             if o.startswith("gcode_macro ") and o.split(" ", 1)[1].upper() in ("PRINT_START", "START_PRINT")]
+    if not names:
+        return {}
+    try:
+        status = moonraker._request("/printer/objects/query?configfile=settings").get("result", {}).get("status") or {}
+    except RuntimeError:
+        return {}
+    settings = (status.get("configfile") or {}).get("settings") or {}
+    out = {}
+    for name in names:
+        text = str((settings.get("gcode_macro " + name.lower()) or {}).get("gcode") or "")
+        out[name.upper()] = {p for p in ("LEVEL", "ADAPTIVE") if re.search(
+            r"\bparams\s*(\.\s*%s\b|\[\s*['\"]%s['\"]\s*\]|\.get\(\s*['\"]%s['\"])" % (p, p, p), text)}
+    return out
+
+
+def klipper_mesh_lines(lines):
+    """Indexes of the lines before the first layer that probe the bed (BED_MESH_CALIBRATE, G29)."""
+    found = []
+    for i, line in enumerate(lines):
+        if line.startswith(";LAYER_CHANGE"):
+            break
+        if KLIPPER_MESH_LINE.match(line):
+            found.append(i)
+    return found
+
+
+def klipper_start(lines, params):
+    """The parameters the file's start macro reads (params: klipper_start_params)."""
+    for line in lines:
+        m = KLIPPER_START_LINE.match(line)
+        if m:
+            return params.get(m.group(1).upper()) or set()
+    return set()
+
+
+def kiln_file_options(lines, start=KILN_START_LINE):
     """(LEVEL= on the PRINT_START line: 0/1, None if not set, "none" without a PRINT_START line;
     ADAPTIVE= there: 0/1 or None; the file takes timelapse frames)."""
     level, adaptive = "none", None
     for line in lines:
-        if KILN_START_LINE.match(line):
+        if start.match(line):
             code = line.split(";", 1)[0]
             m = re.search(r"\bLEVEL=(\d)", code, re.IGNORECASE)
             level = int(m.group(1)) if m else None
@@ -2854,7 +2899,7 @@ def kiln_set_param(code, name, value):
     return code.rstrip() + " %s=%s" % (name, value)
 
 
-def kiln_apply_options(lines, level=None, timelapse=None, adaptive=None):
+def kiln_apply_options(lines, level=None, timelapse=None, adaptive=None, start=KILN_START_LINE):
     """LEVEL= / ADAPTIVE= on the PRINT_START line (None leaves it); TIMELAPSE_TAKE_FRAME after every
     ";LAYER_CHANGE" (True) or removed (False; None leaves it)."""
     newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
@@ -2863,7 +2908,7 @@ def kiln_apply_options(lines, level=None, timelapse=None, adaptive=None):
     for line in lines:
         if timelapse is False and KILN_FRAME_LINE.match(line):
             continue
-        if not done and KILN_START_LINE.match(line):
+        if not done and start.match(line):
             done = True
             code, sep, comment = line.rstrip("\r\n").partition(";")
             if level is not None:
@@ -2951,6 +2996,7 @@ def kiln_printer(moonraker, objects, platform="kiln"):
             lane.update(stock, spool_name=name, material=material or lane["material"],
                         color=color or lane["color"])
     info["extras"] = kiln_extras(moonraker, objects)
+    info["start_params"] = klipper_start_params(moonraker, objects) if platform == "klipper" else {}
     return info
 
 
@@ -3011,16 +3057,27 @@ def kiln_extras(moonraker, objects):
 def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
     """The export window's job for a Kiln printer (export_job's shape) from kiln_printer's info, plus
     "info" (kept out of the window: the AFC names and maps the file's lines need)."""
-    level, adaptive, frames = kiln_file_options(lines)
+    kiln = platform == "kiln"
+    level, adaptive, frames = kiln_file_options(lines, KILN_START_LINE if kiln else KLIPPER_START_LINE)
     extras = info["extras"]
+    unset = "bed_level" not in (choices or {})
     choices = export_choices(choices)
-    if choices["adaptive"] is None:
+    if not kiln:  # nothing chosen yet: what the file says; mesh area None leaves it to the printer
+        if unset and level == 0:
+            choices["bed_level"] = False
+        if choices["adaptive"] is None and adaptive is not None:
+            choices["adaptive"] = bool(adaptive)
+    elif choices["adaptive"] is None:
         default = adaptive if adaptive is not None else extras["adaptive"]
         choices["adaptive"] = bool(1 if default is None else default)
-    kiln = platform == "kiln"  # other Klipper start macros differ: no bed leveling option there
-    show = {"bed_level": kiln and level != "none", "adaptive": kiln and level != "none"
-            and (adaptive is not None or extras["adaptive"] is not None),
-            "timelapse": extras["timelapse"] is not None}
+    if kiln:
+        show = {"bed_level": level != "none", "adaptive": level != "none"
+                and (adaptive is not None or extras["adaptive"] is not None)}
+    else:  # start macros differ: only what this printer's macro reads, or a probe line in the file itself
+        reads = klipper_start(lines, info["start_params"])
+        show = {"bed_level": "LEVEL" in reads or bool(klipper_mesh_lines(lines)), "adaptive": "ADAPTIVE" in reads,
+                "adaptive_printer": adaptive is None}
+    show["timelapse"] = extras["timelapse"] is not None
     lanes = [dict(lane) for lane in info["lanes"]]
     return add_backups({"title": title, "printer": moonraker.url, "printer_name": "Kiln" if kiln else "Klipper",
             "lane_word": "Lane" if info["afc"] or not kiln else "Slot", "auto_pa": False, "show": show,
@@ -3115,14 +3172,21 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
                 job["lane_word"].lower(), on_mismatch, "; ".join(problems)), None
     show = job["show"]
     level = int(bool(choices["bed_level"])) if show["bed_level"] else None
-    adaptive = int(bool(choices["adaptive"])) if level and show["adaptive"] else None
+    adaptive = int(choices["adaptive"]) if level != 0 and show["adaptive"] and choices["adaptive"] is not None else None
     timelapse = bool(choices["timelapse"]) if show["timelapse"] else None
-    lines = kiln_apply_options(lines, level, timelapse, adaptive)
+    if platform == "kiln":
+        lines = kiln_apply_options(lines, level, timelapse, adaptive)
+    else:
+        if level == 0:
+            probes = set(klipper_mesh_lines(lines))
+            lines = [line for i, line in enumerate(lines) if i not in probes]
+        reads = klipper_start(lines, job["info"]["start_params"])
+        lines = kiln_apply_options(lines, level if "LEVEL" in reads else None, timelapse, adaptive, KLIPPER_START_LINE)
     notes = []
     if renamed:
         notes.append("tools renumbered " + ", ".join("T%d->T%d" % m for m in sorted(renamed.items())))
-    if level is not None:
-        notes.append("bed mesh " + ("off" if not level else "on" if adaptive is None
+    if level is not None or adaptive is not None:
+        notes.append("bed mesh " + ("off" if level == 0 else "on" if adaptive is None
                                     else "adaptive" if adaptive else "full bed"))
     if timelapse is not None:
         notes.append("timelapse " + ("on" if timelapse else "off"))
@@ -3285,6 +3349,7 @@ button:disabled{opacity:.5;cursor:default}
 <div class="opts">
 <label class="opt" id="bed_level_opt"><input type="checkbox" id="bed_level"> Bed leveling</label>
 <label class="opt" id="adaptive_opt" hidden>Mesh area <select id="adaptive">
+<option value="" id="adaptive_printer" hidden>Printer's setting</option>
 <option value="0">Full bed</option>
 <option value="1">Adaptive</option></select></label>
 <label class="opt" id="timelapse_opt"><input type="checkbox" id="timelapse"> Timelapse</label>
@@ -3322,7 +3387,7 @@ function bakDefault(n){const cur=lane(n);if(!cur)return null;
  if(cur.filament==null)return null;
  const same=job.lanes.find(l=>l.lane!==n&&l.loaded&&l.afc&&l.filament===cur.filament);return same?same.lane:null;}
 function choices(){return {bed_level:$('bed_level').checked,timelapse:$('timelapse').checked,
- auto_pa:$('auto_pa').value,adaptive:$('adaptive').value==='1'};}
+ auto_pa:$('auto_pa').value,adaptive:$('adaptive').value===''?null:$('adaptive').value==='1'};}
 function render(){
  if(!job)return;
  $('title').textContent=job.title;
@@ -3379,14 +3444,15 @@ function render(){
    'Pick a '+word().toLowerCase()+' for every tool first.';}
  const sh=job.show||{};$('auto_pa_opt').hidden=job.auto_pa===false;
  $('bed_level_opt').hidden=sh.bed_level===false;$('timelapse_opt').hidden=sh.timelapse===false;
- $('adaptive_opt').hidden=!sh.adaptive||!$('bed_level').checked;
+ $('adaptive_opt').hidden=!sh.adaptive||(sh.bed_level!==false&&!$('bed_level').checked);
+ $('adaptive_printer').hidden=$('adaptive_printer').disabled=!sh.adaptive_printer;
  if(!busy&&job.timelapse_off&&$('timelapse').checked&&sh.timelapse!==false){$('status').className='bad';
   $('status').textContent="Timelapse is off in the printer's timelapse settings: no video is made.";}
 }
 window.orca.onMessage(m=>{
  if(m.kind==='job'){job=m.job;sel={};bak={};touched={};for(const f of job.tools)sel[String(f.tool)]=f.lane;
   const c=job.choices||{};$('bed_level').checked=!!c.bed_level;$('timelapse').checked=!!c.timelapse;
-  $('auto_pa').value=c.auto_pa||'missing';$('adaptive').value=c.adaptive?'1':'0';busy=false;render();}
+  $('auto_pa').value=c.auto_pa||'missing';$('adaptive').value=c.adaptive==null&&(job.show||{}).adaptive_printer?'':c.adaptive?'1':'0';busy=false;render();}
  else if(m.kind==='error'){busy=false;render();$('status').textContent=m.text;$('status').className='bad';}
 });
 $('apply').onclick=()=>{const map={},backup={};for(const t in sel)if(sel[t]){map[t]=sel[t];backup[t]=bak[t]||null;}
@@ -5770,6 +5836,8 @@ def load_settings():
             SPOOLMAN_OVERRIDE_KEY: _spoolman_override,
             EXPORT_KEY: data.get(EXPORT_KEY) if data.get(EXPORT_KEY) in EXPORT_MODES else "show",
             EXPORT_CHOICES_KEY: export_choices(data.get(EXPORT_CHOICES_KEY)),
+            EXPORT_KLIPPER_CHOICES_KEY: export_choices(data[EXPORT_KLIPPER_CHOICES_KEY])
+            if isinstance(data.get(EXPORT_KLIPPER_CHOICES_KEY), dict) else None,
             EXPORT_STEP_PICKS: {str(h): v for h, v in data[EXPORT_STEP_PICKS].items() if v in EXPORT_STEPS}
             if isinstance(data.get(EXPORT_STEP_PICKS), dict) else {},
             EXPORT_STEP_AUTO: data.get(EXPORT_STEP_AUTO) if data.get(EXPORT_STEP_AUTO) in EXPORT_STEP_AUTO_CHOICES
@@ -6493,16 +6561,18 @@ if orca is not None:
                 review = lambda job, refresh: export_dialog(ui, job, refresh, cancelled)  # noqa: E731
             title = re.sub(r"(\.gcode)?(\.3mf)?$", "", os.path.basename(getattr(ctx, "output_name", "") or ctx.gcode_path),
                            flags=re.IGNORECASE)
+            choices_key = EXPORT_KLIPPER_CHOICES_KEY if printer == "klipper" else EXPORT_CHOICES_KEY
             if printer in ("kiln", "klipper"):
+                choices = settings[choices_key] or {"timelapse": settings[EXPORT_CHOICES_KEY]["timelapse"]}
                 ok, text, answer = kiln_export_options(ctx.gcode_path, moonraker, objects,
-                                                       settings[EXPORT_CHOICES_KEY], review, title,
+                                                       choices, review, title,
                                                        cfg["on_mismatch"], cfg["use_afc"], printer)
             else:
                 ok, text, answer = export_print_options(ctx.gcode_path, moonraker, settings[EXPORT_CHOICES_KEY],
                                                         review, title, printer, cfg["on_mismatch"])
             if answer:
                 settings = load_settings()
-                settings[EXPORT_CHOICES_KEY] = answer["choices"]
+                settings[choices_key] = answer["choices"]
                 if answer["window_off"]:
                     settings[EXPORT_KEY] = "auto"
                 save_settings(settings)

@@ -189,7 +189,22 @@ Without AFC, tools T4 and up are moved onto free tools T0–T3, as Kiln IFS Tool
 - **One toolhead:** the window shows the spool on the printer: lane 1 of `lane_data` (for example from a LaneTag reader scan), else Moonraker's active spool. Every tool prints from it, so nothing is mapped, but `on_mismatch` still stops the export when the file wants another material or a far color. When the printer knows no spool at all, the check is skipped.
 - **Timelapse:** `TIMELAPSE_TAKE_FRAME` after each layer change, when the printer has moonraker-timelapse.
 
-There is no bed leveling option, because every printer's start macro takes its own parameters.
+- **Bed leveling** and **Mesh area:** every printer's start macro is different, so the step reads yours (`PRINT_START` or `START_PRINT`) from the printer and shows only what it can change:
+  - a macro that reads `params.LEVEL` gets **Bed leveling**, written as `LEVEL=1` or `LEVEL=0` on the macro's line;
+  - a macro that reads `params.ADAPTIVE` gets **Mesh area** (the printer's setting, full bed or adaptive), written as `ADAPTIVE=0` or `ADAPTIVE=1`. *Printer's setting* writes nothing;
+  - a file whose start G-code has its own `BED_MESH_CALIBRATE` or `G29` line gets **Bed leveling** too; off takes those lines out.
+
+To get both options, let your start macro use the parameters, for example:
+
+```
+{% set level = params.LEVEL|default(1)|int %}
+{% set adaptive = params.ADAPTIVE|default(0)|int %}
+{% if level %}
+  BED_MESH_CALIBRATE ADAPTIVE={adaptive}
+{% endif %}
+```
+
+The step remembers its last choices apart from the other printers' windows. DeltaKit Macros (FLSUN T1) reads `ADAPTIVE`, and `LEVEL` in versions after 0.1.2.
 
 ## Backup lanes
 

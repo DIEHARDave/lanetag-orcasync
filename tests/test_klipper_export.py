@@ -21,7 +21,8 @@ class KlipperMoonraker:
     """A Klipper printer: one toolhead (lane_data lane 1 or Moonraker's active spool) or AFC lanes."""
     url = "http://10.0.1.195:7125"
 
-    def __init__(self, lane=None, active=None, afc=False, extra_objects=()):
+    def __init__(self, lane=None, active=None, afc=False, extra_objects=(), macro=""):
+        self.macro = macro  # START_PRINT's text
         self.lane, self.active, self.afc = lane, active, afc
         self.objects = ["gcode_macro START_PRINT", "gcode_macro TIMELAPSE_TAKE_FRAME"] + list(extra_objects)
         if afc:
@@ -30,6 +31,9 @@ class KlipperMoonraker:
     def _request(self, path, body=None, missing=None):
         if path == "/printer/objects/list":
             return {"result": {"objects": self.objects}}
+        if path == "/printer/objects/query?configfile=settings":
+            return {"result": {"status": {"configfile": {"settings": {
+                "gcode_macro start_print": {"gcode": self.macro}}}}}}
         if path == "/machine/timelapse/settings":
             return {"result": {"enabled": True}}
         if path == "/server/spoolman/spool_id":
@@ -108,11 +112,70 @@ class KlipperExportTest(unittest.TestCase):
         self.assertTrue(ok, text)
         self.assertIn("one toolhead: spool not known, not checked", text)
 
+    LEVEL = "{% set level = params.LEVEL|default(1)|int %}\n"
+    ADAPTIVE = "{% if params['ADAPTIVE']|default(0)|int %}\n"
+
+    def show(self, macro):
+        seen = []
+        self.export(KlipperMoonraker(active=7, macro=macro),
+                    review=lambda job, refresh: seen.append(job) or ("cancel", ""))
+        return seen[0]
+
+    def test_options_follow_the_start_macro(self):
+        show = self.show(self.LEVEL + self.ADAPTIVE)["show"]
+        self.assertTrue(show["bed_level"] and show["adaptive"] and show["adaptive_printer"])
+        show = self.show(self.ADAPTIVE)["show"]
+        self.assertEqual((show["bed_level"], show["adaptive"]), (False, True))
+        show = self.show("{% set x = params.BED_LEVEL %}{% set y = params.LEVELS %}")["show"]
+        self.assertEqual((show["bed_level"], show["adaptive"]), (False, False))
+
+    def test_level_and_adaptive_on_the_start_line(self):
+        start = "START_PRINT BED_TEMP=60 EXTRUDER_TEMP=220"
+        printer = KlipperMoonraker(active=7, macro=self.LEVEL + self.ADAPTIVE)
+        for choices, want, note in (
+                ({"bed_level": True, "adaptive": True}, " LEVEL=1 ADAPTIVE=1", "bed mesh adaptive"),
+                ({"bed_level": True}, " LEVEL=1", "bed mesh on"),
+                ({"bed_level": False, "adaptive": True}, " LEVEL=0", "bed mesh off")):
+            with open(self.path, "w", newline="") as handle:
+                handle.write(GCODE)
+            ok, text, _ = self.export(printer, choices)
+            self.assertTrue(ok, text)
+            self.assertIn(start + want + "\n", self.read())
+            self.assertIn(note, text)
+
+    def test_adaptive_without_level(self):
+        # a saved "leveling off" can't apply to a macro without LEVEL; the mesh area still does
+        ok, text, _ = self.export(KlipperMoonraker(active=7, macro=self.ADAPTIVE),
+                                  {"bed_level": False, "adaptive": False})
+        self.assertTrue(ok, text)
+        self.assertIn("EXTRUDER_TEMP=220 ADAPTIVE=0\n", self.read())
+        self.assertIn("bed mesh full bed", text)
+
+    def test_file_values_are_the_first_defaults(self):
+        with open(self.path, "w", newline="") as handle:
+            handle.write(GCODE.replace("EXTRUDER_TEMP=220", "EXTRUDER_TEMP=220 LEVEL=0 ADAPTIVE=1"))
+        job = self.show(self.LEVEL + self.ADAPTIVE)
+        self.assertEqual((job["choices"]["bed_level"], job["choices"]["adaptive"]), (False, True))
+        self.assertFalse(job["show"]["adaptive_printer"])
+
+    def test_probe_line_in_the_file(self):
+        body = GCODE.replace("START_PRINT", "G29.1 Z0\nBED_MESH_CALIBRATE ADAPTIVE=1\nG29 ; probe\nSTART_PRINT")
+        for level in (True, False):
+            with open(self.path, "w", newline="") as handle:
+                handle.write(body)
+            ok, text, _ = self.export(KlipperMoonraker(active=7), {"bed_level": level})
+            self.assertTrue(ok, text)
+            out = self.read()
+            self.assertEqual("BED_MESH_CALIBRATE" in out and "G29 ; probe" in out, level)
+            self.assertIn("G29.1 Z0\n", out)
+            self.assertNotIn("LEVEL=", out)
+
     def test_window_job_hides_bed_leveling(self):
         seen = []
         self.export(KlipperMoonraker(active=7), review=lambda job, refresh: seen.append(job) or ("auto", ""))
         self.assertEqual(seen[0]["printer_name"], "Klipper")
-        self.assertEqual(seen[0]["show"], {"bed_level": False, "adaptive": False, "timelapse": True})
+        self.assertEqual(seen[0]["show"], {"bed_level": False, "adaptive": False, "adaptive_printer": True,
+                                           "timelapse": True})
 
     def test_afc_lanes_without_ifs_lines(self):
         ok, text, _ = self.export(KlipperMoonraker(afc=True))
