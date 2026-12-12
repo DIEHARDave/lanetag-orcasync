@@ -3077,19 +3077,167 @@ def klipper_retool_list(raw, moves, nfil, amount):
     return join.join(out)
 
 
+# The Sovol M1D's own lines (SovolSlicer, an OrcaSlicer fork). The printer reads them from the file:
+#   ; PRINT_MODE: SINGLE|MULTI|COPY|MIRROR   copy and mirror print with two heads at once: never remapped
+#   ; m1d_selected_extruder = <n>            single-head mode's head (written in the header and the footer)
+#   ; M1D_MIX_COMPONENTS: ...                mixed filaments (sublayers of two or three tools)
+M1D_MODE_LINE = re.compile(r"^;\s*PRINT_MODE:\s*(\w+)", re.IGNORECASE)
+M1D_SELECTED_LINE = re.compile(r"^(;\s*m1d_selected_extruder\s*=\s*)(\d+)(\s*)$")
+M1D_MIX_LINE = re.compile(r"^;\s*M1D_MIX_COMPONENTS:\s*(\S.*?)\s*$")
+# OrcaSlicer's per-head printable areas: "; extruder_printable_area = 0x0,300x0,300x300,0x300;60x0,..."
+AREA_LINE = re.compile(r"^;\s*extruder_printable_area\s*=\s*(.*?)\s*$")
+MOVE_LINE = re.compile(r"^\s*G[0-3](?![0-9.])", re.IGNORECASE)
+AREA_SLACK = 0.5  # mm: rounding in the file's coordinates
+
+
+def klipper_head_areas(lines):
+    """[(x min, y min, x max, y max) per head, T0 first] from the file's extruder_printable_area, [] when the
+    file has none (most printers: every head reaches the whole bed)."""
+    found = None
+    for line in lines:
+        m = AREA_LINE.match(line)
+        if m:
+            found = m.group(1)
+    areas = []
+    for group in (found or "").strip('"').split(";"):
+        try:
+            points = [tuple(float(v) for v in p.strip().split("x")) for p in group.split(",") if p.strip()]
+            xs, ys = [p[0] for p in points], [p[1] for p in points]
+            areas.append((min(xs), min(ys), max(xs), max(ys)))
+        except (ValueError, IndexError):
+            return []
+    return areas
+
+
+def klipper_tool_boxes(lines):
+    """{tool: (x min, y min, x max, y max)} of every XY move the file makes while that tool is active
+    (absolute G0-G3 X/Y only; a relative stretch, G91 .. G90, is skipped)."""
+    boxes, tool, absolute = {}, None, True
+    x = y = None
+    for line in lines:
+        if line.startswith(";"):
+            continue
+        code = line.split(";", 1)[0]
+        m = RETOOL_TCMD.match(code)
+        if m:
+            tool = int(m.group(2))
+            continue
+        word = code.strip().upper()
+        if word.startswith("G90") and not word.startswith("G90."):
+            absolute = True
+        elif word.startswith("G91") and not word.startswith("G91."):
+            absolute = False
+        if tool is None or not absolute or not MOVE_LINE.match(code):
+            continue
+        mx = re.search(r"\bX(-?[0-9.]+)", code, re.IGNORECASE)
+        my = re.search(r"\bY(-?[0-9.]+)", code, re.IGNORECASE)
+        try:
+            x = float(mx.group(1)) if mx else x
+            y = float(my.group(1)) if my else y
+        except ValueError:
+            continue
+        if x is None or y is None or not (mx or my):
+            continue
+        box = boxes.get(tool)
+        boxes[tool] = (x, y, x, y) if box is None else (min(box[0], x), min(box[1], y),
+                                                        max(box[2], x), max(box[3], y))
+    return boxes
+
+
+def box_fits(box, area, slack=AREA_SLACK):
+    return (box[0] >= area[0] - slack and box[1] >= area[1] - slack and box[2] <= area[2] + slack
+            and box[3] <= area[3] + slack)
+
+
+def m1d_selected(lines, used):
+    """(value, base) of the file's m1d_selected_extruder: base 0 when it names a used tool T<n> as n, 1 when
+    as n + 1; (None, None) without the line; (value, None) when it fits neither."""
+    value = None
+    for line in lines:
+        m = M1D_SELECTED_LINE.match(line.rstrip("\r\n"))
+        if m:
+            value = int(m.group(2))
+    if value is None:
+        return None, None
+    if value in used:
+        return value, 0
+    if value - 1 in used:
+        return value, 1
+    return value, None
+
+
+def klipper_retool_problems(lines, moves, heads=None):
+    """Why the file's tools can't move to these heads (moves: {old tool: new tool}), [] when they can:
+    the Sovol M1D's copy/mirror and mixed-filament files, a single-head file whose selected head can't be
+    matched, and a tool whose moves fall outside its new head's printable area (the M1D's fixed head T0
+    reaches X 0-300, the docked heads X 60-360)."""
+    moves = {int(o): int(n) for o, n in moves.items() if int(o) != int(n)}
+    if not moves:
+        return []
+    problems = []
+    for line in lines[:GCODE_HEAD_LINES]:
+        m = M1D_MODE_LINE.match(line)
+        if m and m.group(1).upper() in ("COPY", "MIRROR"):
+            problems.append("the file prints in %s mode (two heads at once): its heads can't be changed; "
+                            "slice it for the heads you want" % m.group(1).lower())
+            break
+    if any(M1D_MIX_LINE.match(line) for line in lines):
+        problems.append("the file has mixed filaments (M1D_MIX_COMPONENTS): its heads can't be changed; "
+                        "slice it for the heads you want")
+    used = {t["tool"] for t in gcode_tools(lines)} or set(moves)
+    value, base = m1d_selected(lines, used)
+    if value is not None and base is None:
+        problems.append("the file's m1d_selected_extruder = %d names no tool it uses, so the head it "
+                        "selects can't be changed safely" % value)
+    areas = klipper_head_areas(lines)
+    if areas:
+        boxes = klipper_tool_boxes(lines)
+        for old, new in sorted(moves.items()):
+            box = boxes.get(old)
+            if box is None:
+                continue
+            if new >= len(areas):
+                problems.append("T%d -> head T%d: the file gives no printable area for T%d" % (old, new, new))
+            elif not box_fits(box, areas[new]):
+                area = areas[new]
+                problems.append("T%d -> head T%d: T%d prints X %g-%g, Y %g-%g; head T%d reaches only "
+                                "X %g-%g, Y %g-%g" % (old, new, old, box[0], box[2], box[1], box[3], new,
+                                                       area[0], area[2], area[1], area[3]))
+    return problems
+
+
 def klipper_retool(lines, moves):
     """Send each tool to another head (moves: {old tool: new tool}, a tool left out stays). Rewrites T<n>
-    commands, M104/M109 T<n>, TOOL=/T= parameters, EXTRUDER=/HEATER=extruder<n> and the per-filament
-    config lists, so the file and its metadata agree. Comments are kept as they are. Returns lines."""
+    commands, M104/M109 T<n>, TOOL=/T= parameters, EXTRUDER=/HEATER=extruder<n>, the per-filament
+    config lists (filament_map's values name the new head) and the M1D's m1d_selected_extruder, so the
+    file and its metadata agree. Comments are kept as they are. Check klipper_retool_problems first.
+    Returns lines."""
     every = {int(old): int(new) for old, new in moves.items()}  # the config lists need the tools that stay too
     moves = {old: new for old, new in every.items() if old != new}
     if not moves:
         return lines
     nfil = len(kiln_config_list(lines, "filament_colour"))
+    used = {t["tool"] for t in gcode_tools(lines)} or set(every)
+    _value, base = m1d_selected(lines, used)
 
     def tool(m):
         n = int(m.group(2))
         return m.group(1) + str(moves.get(n, n))
+
+    def filament_map(raw):
+        """filament_map: per filament, the head printing it (1 = T0); a moved filament names its new head."""
+        sep = ";" if ";" in raw or "," not in raw else ","
+        items = [v.strip() for v in raw.split(sep)]
+        out = klipper_retool_list(raw, every, nfil, False)
+        if len(items) != nfil:
+            return out
+        values = [v.strip() for v in out.split(sep)]
+        for i in range(nfil, len(values)):  # added places: unused filaments, each on its own head
+            values[i] = str(i + 1)
+        for old, new in every.items():
+            if old < nfil and new < len(values) and items[old] == str(old + 1):
+                values[new] = str(new + 1)
+        return (sep + " " if (sep + " ") in raw else sep).join(values)
 
     def extruder(m):
         n = int(m.group(3) or 0)
@@ -3100,8 +3248,15 @@ def klipper_retool(lines, moves):
         if line.startswith(";"):
             m = RETOOL_LIST.match(line)
             if m and nfil > 1:
-                amount = bool(re.search(r"\b(used|cost)\b", m.group(2)))
-                line = m.group(1) + klipper_retool_list(m.group(3), every, nfil, amount) + m.group(4)
+                if m.group(2).strip() == "filament_map":
+                    line = m.group(1) + filament_map(m.group(3)) + m.group(4)
+                else:
+                    amount = bool(re.search(r"\b(used|cost)\b", m.group(2)))
+                    line = m.group(1) + klipper_retool_list(m.group(3), every, nfil, amount) + m.group(4)
+            m = M1D_SELECTED_LINE.match(line.rstrip("\r\n"))
+            if m and base is not None:
+                tool_n = int(m.group(2)) - base
+                line = m.group(1) + str(moves.get(tool_n, tool_n) + base) + line[m.end(2):]
             out.append(line)
             continue
         code, sep, comment = line.partition(";")
@@ -3196,11 +3351,25 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
                 "adaptive_printer": adaptive is None}
     show["timelapse"] = extras["timelapse"] is not None
     lanes = [dict(lane) for lane in info["lanes"]]
+    tools = plan_map(gcode_tools(lines), lanes)
+    if info.get("heads"):  # heads that can't reach all of a tool's moves (the M1D's T0 vs T1-T6)
+        areas, boxes = klipper_head_areas(lines), klipper_tool_boxes(lines)
+        for lane in lanes:
+            if lane["lane"] - 1 < len(areas):
+                lane["area"] = list(areas[lane["lane"] - 1])
+        for row in tools:
+            if row["tool"] in boxes:
+                row["box"] = list(boxes[row["tool"]])
+            if row.get("lane") and areas and row["tool"] in boxes and row["lane"] - 1 != row["tool"] and (
+                    row["lane"] - 1 >= len(areas) or not box_fits(boxes[row["tool"]], areas[row["lane"] - 1])):
+                own = next((lane for lane in lanes if lane["lane"] == row["tool"] + 1 and lane.get("loaded")), None)
+                row.update(lane=own["lane"] if own else None, note="Other heads can't reach this part",
+                           warn=True, mismatch="area")
     return add_backups({"title": title, "printer": moonraker.url, "printer_name": "Kiln" if kiln else "Klipper",
             "lane_word": "Head" if info.get("heads") else "Lane" if info["afc"] or not kiln else "Slot",
             "auto_pa": False, "show": show,
             "timelapse_off": extras["timelapse"] is False, "thumbnail": gcode_thumbnail(lines),
-            "tools": plan_map(gcode_tools(lines), lanes), "lanes": lanes, "choices": choices,
+            "tools": tools, "lanes": lanes, "choices": choices,
             "print_setup": True, "info": info}, backup_info(moonraker) if info["afc"] else None)
 
 
@@ -3322,6 +3491,8 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
             problems = ["T%d: no head picked" % t for t in tools if not picks.get(t)]
             problems += ["T%d: head T%d is not on the printer" % (t, picks[t] - 1) for t in tools
                          if picks.get(t) and picks[t] - 1 not in heads]
+            if not problems:
+                problems = klipper_retool_problems(lines, {t: picks[t] - 1 for t in tools if picks.get(t)})
         else:  # one toolhead: every tool prints from it, nothing to map
             out, problems = [], []
         if problems:
@@ -3552,7 +3723,11 @@ function render(){
    b.onchange=()=>{bak[t]=b.value?Number(b.value):null;touched[t]=true;render();};
    bkRow.append(el('span','lbl','Backup'),sw(bk&&bk.color),b);}
   const note=el('div','note'),w=[];
+  const out=cur&&f.box&&cur.area&&cur.lane!==f.tool+1&&!(f.box[0]>=cur.area[0]-0.5&&f.box[1]>=cur.area[1]-0.5&&
+   f.box[2]<=cur.area[2]+0.5&&f.box[3]<=cur.area[3]+0.5);
   if(!cur){note.textContent='Pick a '+word().toLowerCase()+' with filament';note.className='note bad';ok=false;}
+  else if(out){note.textContent=(cur.label||word()+' '+cur.lane)+' can\'t reach this tool\'s print area (X '+
+   f.box[0]+'-'+f.box[2]+'; it reaches X '+cur.area[0]+'-'+cur.area[2]+')';note.className='note bad';ok=false;}
   else{const k=fit(f.type,cur.material);
    if(k===3)w.push('Material differs: '+(f.type||'?')+' → '+cur.material);
    else if(k===1)w.push('Same family: '+cur.material);else if(k===2)w.push(word()+' material not set');
