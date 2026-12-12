@@ -2940,7 +2940,7 @@ def kiln_printer(moonraker, objects, platform="kiln"):
     lane name), "ifs" (AFC lane name -> IFS slot), "maps" (AFC lane name -> [T<n>]), "multi", "extras"}.
     platform "klipper" (any other Klipper printer): AFC lanes, else its one toolhead's spool (lane_data
     lane 1, else Moonraker's active spool)."""
-    info = {"afc": False, "lanes": [], "names": {}, "ifs": {}, "maps": {}, "multi": False}
+    info = {"afc": False, "lanes": [], "names": {}, "ifs": {}, "maps": {}, "multi": False, "heads": []}
     spools = {}
     if "AFC" in objects:
         afc = moonraker.query("AFC").get("AFC") or {}
@@ -2968,7 +2968,12 @@ def kiln_printer(moonraker, objects, platform="kiln"):
                                       "spool": spool if isinstance(spool, int) and spool > 0 else None,
                                       "spool_name": ""})
     if not info["afc"] and platform == "klipper":
-        info["lanes"].append(klipper_head_lane(moonraker))
+        heads = klipper_heads(objects)
+        if len(heads) > 1:  # a toolchanger / IDEX printer: one filament per head
+            info["heads"] = heads
+            info["lanes"] += klipper_head_lanes(moonraker, heads)
+        else:
+            info["lanes"].append(klipper_head_lane(moonraker))
     elif not info["afc"]:
         status = moonraker.query("ifs_materials", "ifs")
         slots = (status.get("ifs_materials") or {}).get("slots") or {}
@@ -2998,6 +3003,118 @@ def kiln_printer(moonraker, objects, platform="kiln"):
     info["extras"] = kiln_extras(moonraker, objects)
     info["start_params"] = klipper_start_params(moonraker, objects) if platform == "klipper" else {}
     return info
+
+
+KLIPPER_EXTRUDER = re.compile(r"^extruder(\d*)$")
+
+
+def klipper_heads(objects):
+    """The printer's toolheads as extruder numbers (Klipper objects extruder, extruder1, extruder2...;
+    extruder = 0), sorted. A toolchanger or IDEX printer has one per head, each with its own filament:
+    T<n> prints from extruder n."""
+    heads = set()
+    for name in objects or []:
+        m = KLIPPER_EXTRUDER.match(name)
+        if m:
+            heads.add(int(m.group(1) or 0))
+    return sorted(heads)
+
+
+def klipper_head_lanes(moonraker, heads):
+    """The window lanes of a multi-head printer: lane n = head T(n-1), lane_data's lane n-1 (the numbering
+    LaneTag for Klipper and HelixScreen write)."""
+    try:
+        found = {number: rest for number, *rest in lanes_from_lane_data(moonraker.lane_data())}
+    except RuntimeError:
+        found = {}
+    lanes = []
+    for head in heads:
+        spool, material, color = found.get(head + 1, (None, "", ""))
+        lanes.append({"lane": head + 1, "name": "T%d" % head, "label": "Head T%d" % head,
+                      "material": material or "", "color": normalize_color(color),
+                      "loaded": bool(spool or material), "spool": spool, "spool_name": ""})
+    return lanes
+
+
+# A multi-head file names its tools in more places than T<n>: the temperature commands Orca writes for a
+# tool that isn't active (M104/M109 T<n>), macro parameters (TOOL=, T=) and extruder names
+# (EXTRUDER=/HEATER=extruder<n>, as ACTIVATE_EXTRUDER and SET_HEATER_TEMPERATURE take them).
+RETOOL_TCMD = re.compile(r"^(\s*T)([0-9]+)(?![\w.])")
+RETOOL_TEMP = re.compile(r"^(\s*M(?:104|109|568)\b.*?\sT)([0-9]+)(?![\w.])", re.IGNORECASE)
+RETOOL_PARAM = re.compile(r"(\b(?:TOOL|T)=)([0-9]+)(?![\w.])", re.IGNORECASE)
+RETOOL_EXTRUDER = re.compile(r"(\b(?:EXTRUDER|HEATER)=)(extruder)([0-9]*)(?![\w.])", re.IGNORECASE)
+RETOOL_LIST = re.compile(r"^(;\s*(filament[^=;]*|default_filament_colour|nozzle_temperature(?:_initial_layer)?"
+                         r"|[a-z_]*_plate_temp(?:_initial_layer)?)\s*=\s*)(.*?)(\s*)$")
+
+
+def klipper_retool_list(raw, moves, nfil, amount):
+    """One per-filament config list with its entries moved (moves: {old tool: new tool} for every tool the
+    file uses, the ones that stay too). A place a tool left keeps its old value unless a tool moves there;
+    amounts (filament used, cost) leave 0 there and add up when two tools land on one head (else the
+    lower tool's value wins)."""
+    sep = ";" if ";" in raw or "," not in raw else ","
+    items = [v.strip() for v in raw.split(sep)]
+    if len(items) != nfil:
+        return raw
+    size = max([nfil] + [new + 1 for new in moves.values()])
+    zero = "0"
+    out = list(items) + [zero if amount else items[-1]] * (size - nfil)
+    if amount:
+        for old in moves:
+            out[old] = zero
+    placed = set()
+    for old, new in sorted(moves.items()):
+        if amount and new in placed:
+            try:
+                total = float(out[new]) + float(items[old])
+                out[new] = ("%.2f" % total).rstrip("0").rstrip(".") if "." in items[old] else str(int(total))
+            except ValueError:
+                pass
+        elif new not in placed:
+            out[new] = items[old]
+        placed.add(new)
+    join = sep + " " if (sep + " ") in raw else sep
+    return join.join(out)
+
+
+def klipper_retool(lines, moves):
+    """Send each tool to another head (moves: {old tool: new tool}, a tool left out stays). Rewrites T<n>
+    commands, M104/M109 T<n>, TOOL=/T= parameters, EXTRUDER=/HEATER=extruder<n> and the per-filament
+    config lists, so the file and its metadata agree. Comments are kept as they are. Returns lines."""
+    every = {int(old): int(new) for old, new in moves.items()}  # the config lists need the tools that stay too
+    moves = {old: new for old, new in every.items() if old != new}
+    if not moves:
+        return lines
+    nfil = len(kiln_config_list(lines, "filament_colour"))
+
+    def tool(m):
+        n = int(m.group(2))
+        return m.group(1) + str(moves.get(n, n))
+
+    def extruder(m):
+        n = int(m.group(3) or 0)
+        n = moves.get(n, n)
+        return m.group(1) + m.group(2) + (str(n) if n else "")
+    out = []
+    for line in lines:
+        if line.startswith(";"):
+            m = RETOOL_LIST.match(line)
+            if m and nfil > 1:
+                amount = bool(re.search(r"\b(used|cost)\b", m.group(2)))
+                line = m.group(1) + klipper_retool_list(m.group(3), every, nfil, amount) + m.group(4)
+            out.append(line)
+            continue
+        code, sep, comment = line.partition(";")
+        end = ""
+        if not sep:
+            stripped = code.rstrip("\r\n")
+            code, end = stripped, code[len(stripped):]
+        code = RETOOL_TCMD.sub(tool, code, count=1)
+        code = RETOOL_TEMP.sub(tool, code, count=1)
+        code = RETOOL_PARAM.sub(tool, code)
+        code = RETOOL_EXTRUDER.sub(extruder, code)
+        out.append(code + sep + comment + end)
+    return out
 
 
 def klipper_head_lane(moonraker):
@@ -3080,7 +3197,8 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
     show["timelapse"] = extras["timelapse"] is not None
     lanes = [dict(lane) for lane in info["lanes"]]
     return add_backups({"title": title, "printer": moonraker.url, "printer_name": "Kiln" if kiln else "Klipper",
-            "lane_word": "Lane" if info["afc"] or not kiln else "Slot", "auto_pa": False, "show": show,
+            "lane_word": "Head" if info.get("heads") else "Lane" if info["afc"] or not kiln else "Slot",
+            "auto_pa": False, "show": show,
             "timelapse_off": extras["timelapse"] is False, "thumbnail": gcode_thumbnail(lines),
             "tools": plan_map(gcode_tools(lines), lanes), "lanes": lanes, "choices": choices,
             "print_setup": True, "info": info}, backup_info(moonraker) if info["afc"] else None)
@@ -3193,8 +3311,17 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     text = ""
     if action != "skip":
         tools = [row["tool"] for row in job["tools"]]
+        heads = job["info"].get("heads")
         if job["info"]["afc"] or platform == "kiln":
             out, problems = kiln_map_lines(picks, tools, job["info"])
+        elif heads:  # one filament per head: the file's tools move onto the picked heads
+            out = []
+            if unknown and action == "auto":  # no head's filament known: print the file as sliced
+                picks = {}
+                tools = []
+            problems = ["T%d: no head picked" % t for t in tools if not picks.get(t)]
+            problems += ["T%d: head T%d is not on the printer" % (t, picks[t] - 1) for t in tools
+                         if picks.get(t) and picks[t] - 1 not in heads]
         else:  # one toolhead: every tool prints from it, nothing to map
             out, problems = [], []
         if problems:
@@ -3216,6 +3343,10 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
                                              else lane) for t, lane in sorted(picks.items()))
             if runout:
                 text += backup_text(backups, job["lanes"], word)
+        elif heads:
+            lines = klipper_retool(lines, {t: picks[t] - 1 for t in tools if picks.get(t)})
+            text = ", ".join("T%d->head T%d" % (t, lane - 1) for t, lane in sorted(picks.items())) or \
+                "heads: filament not known, tools not moved"
         else:
             head = job["lanes"][0] if job["lanes"] else {}
             text = "one toolhead: %s" % (head.get("spool_name") or head.get("material") or "spool not known, not checked")
@@ -3374,7 +3505,7 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
 function sw(c){const e=el('span','sw');if(c)e.style.background=c;return e;}
 function lane(n){return job.lanes.find(l=>l.lane===n);}
 function word(){return (job&&job.lane_word)||'Head';}
-function laneText(l){return word()+' '+l.lane+' · '+(l.loaded?(l.material||'type not set')+
+function laneText(l){return (l.label||word()+' '+l.lane)+' · '+(l.loaded?(l.material||'type not set')+
  (l.spool_name?' · '+l.spool_name:''):'empty');}
 function fit(want,have){const plain=s=>{s=(s||'').toUpperCase().trim();return s.replace(/(\s*\+|\s+PLUS)$/,'')||s;};
  want=plain(want);have=plain(have);
