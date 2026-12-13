@@ -55,6 +55,8 @@ import tempfile
 import threading
 import time
 import hashlib
+import io
+import pathlib
 import html
 import urllib.error
 import urllib.parse
@@ -1352,6 +1354,156 @@ def utc_now_text():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+# The printer database view (Spoolman tab, printer without Spoolman): what the printer's lanetag_pa holds,
+# with each preset's vendor and type from OrcaSlicer, and export, import and wipe, so the values can move to
+# another printer or be cleared when LaneTag isn't used any more.
+
+PA_DB_EXPORT_KIND = "lanetag_pa"
+PA_DB_SOURCES = ("measured", "preset", "migrated")
+PA_DB_NOZZLE_RE = re.compile(r"^\d{2,3}(_hf)?$")
+
+
+def filament_meta(bundle):
+    """{preset name: {"vendor", "type"}} for every filament preset OrcaSlicer has. UI thread."""
+    meta = {}
+    filaments = bundle.filaments
+    for index in range(filaments.size()):
+        preset = filaments.preset(index)
+        if preset.is_default:
+            continue
+        meta[preset.name] = {"vendor": _first(preset.config_value("filament_vendor")) or "",
+                             "type": _first(preset.config_value("filament_type")) or ""}
+    return meta
+
+
+def printer_db_rows(filaments, meta):
+    """One row per preset and nozzle of the printer DB's filaments."""
+    rows = []
+    for name, values in (filaments or {}).items():
+        if not isinstance(values, dict):
+            continue
+        info = meta.get(name)
+        for nozzle, entry in values.items():
+            value = pa_db_entry_value(entry)
+            if value is None:
+                continue
+            entry = entry if isinstance(entry, dict) else {}
+            rows.append({"preset": name, "vendor": (info or {}).get("vendor", ""), "type": (info or {}).get("type", ""),
+                         "known": info is not None, "nozzle": nozzle, "nozzle_label": nozzle_label(nozzle),
+                         "value": value, "source": str(entry.get("source") or ""), "time": str(entry.get("time") or "")})
+    rows.sort(key=lambda r: (r["vendor"].casefold(), r["type"].casefold(), r["preset"].casefold(), r["nozzle"]))
+    return rows
+
+
+def pa_db_import_data(text):
+    """The filaments of an export (or of a bare {preset: {nozzle: entry}} dict), checked. Raises ValueError."""
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise ValueError("not a JSON file: %s" % error)
+    if isinstance(data, dict) and isinstance(data.get("filaments"), dict):
+        data = data["filaments"]
+    if not isinstance(data, dict):
+        raise ValueError("no filaments in the file")
+    found, skipped = {}, 0
+    for name, values in data.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(values, dict):
+            skipped += 1
+            continue
+        for nozzle, entry in values.items():
+            value = pa_db_entry_value(entry)
+            if not PA_DB_NOZZLE_RE.match(str(nozzle)) or value is None or not 0. < value < 10.:
+                skipped += 1
+                continue
+            entry = dict(entry) if isinstance(entry, dict) else {}
+            clean = {"value": value, "source": entry.get("source") if entry.get("source") in PA_DB_SOURCES
+                     else "migrated", "time": str(entry.get("time") or utc_now_text())}
+            if pa_db_entry_value({"value": entry.get("preset_value")}) is not None:
+                clean["preset_value"] = entry["preset_value"]
+            found.setdefault(name.strip(), {})[str(nozzle)] = clean
+    if not found:
+        raise ValueError("no pressure advance values in the file")
+    return found, skipped
+
+
+def merge_pa_db(current, incoming, replace=False):
+    """(merged filaments, added, changed, same)."""
+    merged = {} if replace else json.loads(json.dumps(current or {}))
+    added = changed = same = 0
+    for name, values in incoming.items():
+        target = merged.setdefault(name, {})
+        if not isinstance(target, dict):
+            target = merged[name] = {}
+        for nozzle, entry in values.items():
+            before = pa_db_entry_value(target.get(nozzle)) if nozzle in target else None
+            if before is None:
+                added += 1
+            elif same_setting("float", before, entry["value"]):
+                same += 1
+                continue
+            else:
+                changed += 1
+            target[nozzle] = entry
+    return merged, added, changed, same
+
+
+def pa_db_export_dir():
+    documents = os.path.join(os.path.expanduser("~"), "Documents")
+    return os.path.join(documents if os.path.isdir(documents) else os.path.expanduser("~"), "LaneTag OrcaSync")
+
+
+def run_printer_db(worker, command, message, snap):
+    """Worker job for the printer database view: list, export, import, wipe. Every reply has "db": True."""
+    reply = {"db": True, "printer": printer_line(snap), "spoolman_tab": load_settings()[SPOOLMAN_TAB_KEY]}
+    try:
+        moonraker = worker.connect(snap.get("print_host"))
+        message_text = ""
+        if command == "printer_db_wipe":
+            if message.get("confirm") is not True:
+                raise RuntimeError("tick the box next to the button first")
+            help_reply = moonraker._request("/printer/gcode/help", missing={}).get("result") or {}
+            if "NFC_PA_DB" in help_reply:
+                # LaneTag for Klipper wipes and forgets the values it holds; no fallback after a timeout, so a
+                # late wipe can't land on top of something written after it
+                saved, moonraker.timeout = getattr(moonraker, "timeout", HTTP_TIMEOUT), 45
+                try:
+                    moonraker.gcode("NFC_PA_DB WIPE=1")
+                finally:
+                    moonraker.timeout = saved
+            else:  # LaneTag for Klipper before 0.14, or none: delete the keys here
+                for key in moonraker.database(PA_DB_NAMESPACE):
+                    moonraker.delete_database(PA_DB_NAMESPACE, key)
+            log_event("info", "printer_db_wipe", host=snap.get("print_host"))
+            message_text = "Wiped: the printer's database has no pressure advance values now."
+        filaments = pa_db_filaments(moonraker)
+        if command == "printer_db_export":
+            folder = pa_db_export_dir()
+            os.makedirs(folder, exist_ok=True)
+            name = re.sub(r"[^A-Za-z0-9._-]+", "-", snap.get("printer") or "printer").strip("-") or "printer"
+            path = os.path.join(folder, "lanetag-pa-%s-%s.json" % (name, time.strftime("%Y%m%d-%H%M%S")))
+            data = {"kind": PA_DB_EXPORT_KIND, "version": 1, "printer": snap.get("printer") or "",
+                    "exported": utc_now_text(), "filaments": filaments}
+            with io.open(path, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(data, indent=2, sort_keys=True))
+            reply["db_export_path"] = path
+            message_text = "Exported %d preset(s) to %s" % (len(filaments), path)
+        if command == "printer_db_import":
+            incoming, skipped = pa_db_import_data(message.get("text") or "")
+            merged, added, changed, same = merge_pa_db(filaments, incoming, bool(message.get("replace")))
+            moonraker.set_database(PA_DB_NAMESPACE, PA_DB_FILAMENTS, merged)
+            filaments = merged
+            log_event("info", "printer_db_import", host=snap.get("print_host"), added=added, changed=changed)
+            message_text = "Imported: %d new, %d changed, %d already the same%s%s." % (
+                added, changed, same, ", %d skipped (not a value)" % skipped if skipped else "",
+                "; the values the printer had before were replaced" if message.get("replace") else "")
+        rows = printer_db_rows(filaments, snap.get("meta") or {})
+        reply.update(db_rows=rows, message=message_text or "%d value(s) for %d preset(s)." % (len(rows), len(filaments)))
+    except (RuntimeError, ValueError, OSError) as error:
+        worker.moonraker = None if isinstance(error, RuntimeError) else worker.moonraker
+        reply["error"] = str(error)
+    return reply
+
+
 def plan_pa_migrate(filaments_db, spoolman_filaments, candidates, key, nozzles, to):
     """Rows for moving pressure advance between Spoolman (pa_<key>_<nozzle> on each filament) and the
     printer DB (per preset). to="moonraker": each Spoolman value goes to the preset its filament matches
@@ -1561,10 +1713,10 @@ class Moonraker:
                                "server on the LaneTag tab")
         return server
 
-    def _request(self, path, body=None, missing=None):
+    def _request(self, path, body=None, missing=None, method=None):
         """Moonraker's JSON answer; missing is returned instead of raising on HTTP 404 when given."""
         data = json.dumps(body).encode() if body is not None else None
-        request = urllib.request.Request(self.url + path, data=data, method="POST" if data else "GET",
+        request = urllib.request.Request(self.url + path, data=data, method=method or ("POST" if data else "GET"),
                                          headers={"Content-Type": "application/json"} if data else {})
         try:
             with urllib.request.urlopen(request, timeout=getattr(self, "timeout", HTTP_TIMEOUT)) as response:
@@ -1610,6 +1762,11 @@ class Moonraker:
 
     def set_database(self, namespace, key, value):
         return self._request("/server/database/item", {"namespace": namespace, "key": key, "value": value})
+
+    def delete_database(self, namespace, key):
+        """Deletes one key of a namespace (no error when it is gone already)."""
+        return self._request("/server/database/item?namespace=%s&key=%s" % (
+            urllib.parse.quote(namespace), urllib.parse.quote(key)), missing={}, method="DELETE")
 
     def query(self, *objects):
         """Klipper status of the named printer objects ({} for one Klipper doesn't have)."""
@@ -6744,18 +6901,80 @@ ABOUT_PAGE =ABOUT_PAGE.replace("<!--LOGO-->", LOGO_SVG).replace("<!--VERSION-->"
 
 TAB_PAGE = r"""<!doctype html>
 <html><head><meta charset="utf-8"><style>
-:root { color-scheme: light dark; }
-body { margin: 24px; font: 13px var(--orca-font, system-ui, sans-serif); color: var(--orca-fg, CanvasText);
-       background: var(--orca-bg, Canvas); }
-button { font: inherit; padding: 5px 12px; }
+:root { color-scheme: light dark; --a: #e0457b; --line: color-mix(in srgb, currentColor 22%, transparent); }
+body { margin: 24px; font: 13px/1.45 var(--orca-font, system-ui, sans-serif); color: var(--orca-fg, CanvasText);
+       background: var(--orca-bg, Canvas); max-width: 1000px; }
+button { font: inherit; padding: 5px 12px; border: 1px solid var(--a); background: var(--a); color: #fff;
+         border-radius: 6px; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+button.minor { background: transparent; color: inherit; border-color: var(--line); }
+button.danger { background: #d13c32; border-color: #d13c32; }
+select, textarea { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line);
+                   border-radius: 6px; padding: 2px 4px; }
+select option { color: CanvasText; background: Canvas; }
+textarea { width: 100%; box-sizing: border-box; font: 12px monospace; }
+[hidden] { display: none !important; }
 .error { color: #d13c32; }
 .help { max-width: 680px; line-height: 1.5; }
 .help li { margin: 4px 0; }
 code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 .dim { opacity: .7; }
+.note { opacity: .75; font-size: 12px; margin: 2px 0 8px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+h2 { font-size: 16px; color: var(--a); margin: 4px 0; }
+h3 { font-size: 14px; margin: 18px 0 6px; padding-top: 12px; border-top: 1px solid var(--line); }
+.box { border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px 12px; margin: 14px 0; }
+table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+th, td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; font-size: 12px; opacity: .85; cursor: pointer; user-select: none; white-space: nowrap; }
+th.on::after { content: ' \25B4'; }
+th.on.down::after { content: ' \25BE'; }
+td.num { font-variant-numeric: tabular-nums; }
+tr.group td { font-weight: 600; color: var(--a); border-bottom: none; padding-top: 12px; }
 </style></head><body>
 <p id="msg">Looking up Spoolman through the selected printer's Moonraker …</p>
 <p class="dim" id="printer"></p>
+
+<div id="db" hidden>
+<div class="box">
+<h2>Printer database</h2>
+<p class="note">This printer has no Spoolman, so LaneTag for Klipper keeps its pressure advance values in the
+printer's own Moonraker database (namespace <code>lanetag_pa</code>): one value per OrcaSlicer filament preset and
+nozzle. Vendor and type come from your presets in OrcaSlicer; a preset OrcaSlicer doesn't have shows none.
+Click a column to sort by it.</p>
+<div class="row"><label>Group by <select id="groupBy"><option value="">nothing</option>
+  <option value="vendor">Vendor</option><option value="type">Type</option></select></label>
+  <label>Vendor <select id="fVendor"></select></label>
+  <label>Type <select id="fType"></select></label>
+  <button class="minor" id="refresh">Refresh</button></div>
+<table id="dbTable"><thead><tr><th data-k="preset">Filament preset</th><th data-k="vendor">Vendor</th>
+  <th data-k="type">Type</th><th data-k="nozzle">Nozzle</th><th data-k="value">Pressure advance</th>
+  <th data-k="source">From</th><th data-k="time">Updated</th></tr></thead><tbody></tbody></table>
+<p class="dim" id="dbEmpty" hidden>No pressure advance values on this printer yet. The printer adds one each time
+it measures a filament preset (Auto PA), and LaneTag OrcaSync's Read printer PA can send your presets' values.</p>
+<div class="status" id="dbStatus"></div>
+
+<h3>Export and import</h3>
+<p class="note"><b>Export</b> saves every value to a JSON file in your Documents folder (LaneTag OrcaSync), to keep
+or to load onto another printer. <b>Import</b> loads such a file into the printer selected now: values for the same
+preset and nozzle are replaced, the others stay, unless you tick <b>Replace</b>.</p>
+<div class="row"><button id="export">Export</button> <button class="minor" id="openFolder">Open the export folder</button></div>
+<div class="row"><label><button class="minor" id="pick">Choose a file…</button></label>
+  <input type="file" id="file" accept=".json,application/json" hidden>
+  <span class="dim" id="fileName">or paste an export below</span></div>
+<textarea id="importText" rows="4" placeholder='{"kind": "lanetag_pa", "filaments": {...}}'></textarea>
+<div class="row"><button id="import" disabled>Import into this printer</button>
+  <label><input type="checkbox" id="replace"> Replace: delete the printer's values first</label></div>
+
+<h3>Wipe the printer database</h3>
+<p class="note">Deletes every pressure advance value LaneTag keeps on this printer, for a fresh start or before
+you stop using LaneTag, so nothing is left behind. Export first if you may want them back. From the printer's
+console: <code>NFC_PA_DB WIPE=1</code> (<code>SETTINGS=1</code> also forgets NFC_PA_SETUP's choices).</p>
+<div class="row"><label><input type="checkbox" id="wipeOk"> Yes, delete every value on this printer</label>
+  <button class="danger" id="wipe" disabled>Wipe printer database</button></div>
+</div>
+</div>
+
 <div class="help" id="help" hidden>
 <p>This tab opens the Spoolman that the <b>printer selected in OrcaSlicer</b> uses, unless a Spoolman server is set
 under <b>Spoolman server</b> on the LaneTag tab: that address overrides every printer's own. Without it, this tab works when:</p>
@@ -6772,18 +6991,115 @@ server: http://&lt;spoolman address&gt;:7912</code></pre>
 <p>Then select that printer (or fix it) and click <b>Try again</b>.</p>
 </div>
 <p><button id="retry" hidden>Try again</button></p>
+<div id="tabBox" hidden>
+<label class="row"><input type="checkbox" id="spoolmanTab"> Show this Spoolman tab in OrcaSlicer's top bar (a change
+  applies at OrcaSlicer's next start: plugins can't add or remove a tab while it runs)</label>
+<div class="status" id="tabStatus"></div>
+</div>
 <script>
 'use strict';
-const msg = document.getElementById('msg'), retry = document.getElementById('retry');
-retry.onclick = () => { retry.hidden = true; document.getElementById('help').hidden = true; msg.className = '';
-                        msg.textContent = 'Looking up Spoolman …'; orca.postMessage({command: 'tab_ready'}); };
+const $ = id => document.getElementById(id);
+const msg = $('msg'), retry = $('retry');
+const esc = t => String(t == null ? '' : t).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+let rows = [], sortKey = 'vendor', sortDown = false;
+function lookUp() {
+  retry.hidden = true; $('help').hidden = true; $('db').hidden = true; msg.className = ''; msg.hidden = false;
+  msg.textContent = 'Looking up Spoolman …'; orca.postMessage({command: 'tab_ready'});
+}
+retry.onclick = lookUp;
+function fill(sel, values) {
+  const keep = sel.value;
+  sel.innerHTML = '<option value="">All</option>' + values.map(v => '<option value="' + esc(v) + '">' +
+    esc(v || '(none)') + '</option>').join('');
+  sel.value = values.includes(keep) ? keep : '';
+}
+function render() {
+  const uniq = k => [...new Set(rows.map(r => r[k]))].sort((a, b) => a.localeCompare(b));
+  fill($('fVendor'), uniq('vendor')); fill($('fType'), uniq('type'));
+  const fv = $('fVendor').value, ft = $('fType').value, group = $('groupBy').value;
+  const shown = rows.filter(r => (!fv || r.vendor === fv) && (!ft || r.type === ft));
+  const cmp = (a, b, k) => k === 'value' ? a.value - b.value : String(a[k]).localeCompare(String(b[k]));
+  shown.sort((a, b) => (group ? cmp(a, b, group) : 0) || cmp(a, b, sortKey) * (sortDown ? -1 : 1) ||
+                       cmp(a, b, 'preset') || cmp(a, b, 'nozzle'));
+  let last = null, html = '';
+  for (const r of shown) {
+    if (group && r[group] !== last) {
+      last = r[group];
+      html += '<tr class="group"><td colspan="7">' + esc(last || '(no ' + group + ')') + '</td></tr>';
+    }
+    html += '<tr><td>' + esc(r.preset) + (r.known ? '' : ' <span class="dim">(not in OrcaSlicer)</span>') + '</td><td>' +
+      esc(r.vendor) + '</td><td>' + esc(r.type) + '</td><td>' + esc(r.nozzle_label) + '</td><td class="num">' +
+      r.value + '</td><td class="dim">' + esc(r.source) + '</td><td class="dim">' + esc(r.time.replace('T', ' ').replace('Z', ' UTC')) +
+      '</td></tr>';
+  }
+  $('dbTable').tBodies[0].innerHTML = html;
+  $('dbTable').hidden = !rows.length;
+  $('dbEmpty').hidden = !!rows.length;
+  document.querySelectorAll('#dbTable th').forEach(th => {
+    th.classList.toggle('on', th.dataset.k === sortKey); th.classList.toggle('down', sortDown);
+  });
+  $('export').disabled = !rows.length;
+}
+document.querySelectorAll('#dbTable th').forEach(th => th.onclick = () => {
+  if (sortKey === th.dataset.k) sortDown = !sortDown; else { sortKey = th.dataset.k; sortDown = false; }
+  render();
+});
+['fVendor', 'fType', 'groupBy'].forEach(id => $(id).onchange = render);
+function status(text, error) { $('dbStatus').textContent = text || ''; $('dbStatus').className = 'status' + (error ? ' error' : ''); }
+function busy(on) { ['refresh', 'export', 'import', 'wipe'].forEach(id => $(id).disabled = on);
+  if (!on) { $('import').disabled = !$('importText').value.trim(); $('wipe').disabled = !$('wipeOk').checked; $('export').disabled = !rows.length; } }
+function send(command, extra) { busy(true); status('Working …'); orca.postMessage(Object.assign({command}, extra || {})); }
+$('refresh').onclick = () => send('printer_db');
+$('export').onclick = () => send('printer_db_export');
+$('openFolder').onclick = () => orca.postMessage({command: 'open_export_folder'});
+$('pick').onclick = e => { e.preventDefault(); $('file').click(); };
+$('file').onchange = () => {
+  const f = $('file').files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => { $('importText').value = reader.result; $('fileName').textContent = f.name; busy(false); };
+  reader.readAsText(f);
+};
+$('importText').oninput = () => busy(false);
+$('import').onclick = () => {
+  send('printer_db_import', {text: $('importText').value, replace: $('replace').checked});
+};
+$('wipeOk').onchange = () => { $('wipe').disabled = !$('wipeOk').checked; };
+$('wipe').onclick = () => {
+  if (!$('wipeOk').checked) return;
+  send('printer_db_wipe', {confirm: true});
+  $('wipeOk').checked = false;
+};
+$('spoolmanTab').onchange = () => orca.postMessage({command: 'save_spoolman_tab', value: $('spoolmanTab').checked});
 orca.onMessage(m => {
   if (!m) return;
-  if (m.printer !== undefined) document.getElementById('printer').textContent = 'Printer: ' + m.printer;
+  if (m.printer !== undefined) $('printer').textContent = 'Printer: ' + m.printer;
+  if (m.spoolman_tab !== undefined) $('spoolmanTab').checked = m.spoolman_tab;
+  if (m.spoolman_tab_saved) {
+    $('tabStatus').textContent = 'Saved: the Spoolman tab ' + (m.spoolman_tab ? 'shows' : 'stays away') + ' from OrcaSlicer\'s next start.';
+    return;
+  }
+  if (m.db) {
+    busy(false);
+    if (m.db_rows) {
+      msg.textContent = 'Spoolman not found on this printer: showing the printer\'s own database.';
+      msg.className = 'dim'; $('db').hidden = false; $('tabBox').hidden = false; $('help').hidden = true;
+      retry.hidden = false; retry.textContent = 'Look for Spoolman again';
+      rows = m.db_rows; render();
+      if (m.db_export_path) $('importText').value = '';
+      if (m.message && m.message.startsWith('Imported')) { $('importText').value = ''; $('fileName').textContent = 'or paste an export below'; $('replace').checked = false; }
+    }
+    status(m.error || m.message, !!m.error);
+    if (m.error && !m.db_rows && $('db').hidden) {   // the printer can't be reached: the Spoolman help stays
+      $('help').hidden = false; retry.hidden = false;
+    }
+    return;
+  }
   if (m.spoolman) { msg.textContent = 'Loading ' + m.spoolman + ' …'; location.replace(m.spoolman); }
   else if (m.error) {
-    msg.textContent = m.error; msg.className = 'error'; retry.hidden = false;
-    document.getElementById('help').hidden = false;
+    msg.textContent = m.error; msg.className = 'error'; retry.hidden = false; retry.textContent = 'Try again';
+    $('help').hidden = false; $('tabBox').hidden = false;
+    orca.postMessage({command: 'printer_db'});   // no Spoolman: show what the printer keeps itself
   }
 });
 orca.postMessage({command: 'tab_ready'});
@@ -7300,6 +7616,7 @@ JOB_COMMANDS = ("sync", "map_plate", "map_apply", "backup_read", "backup_apply",
                 "delete_replaced", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
                 "pa_read", "pa_write", "pa_link", "pa_setup", "pa_migrate")
 PA_COMMANDS = ("pa_link", "pa_setup")
+DB_COMMANDS = ("printer_db", "printer_db_export", "printer_db_import", "printer_db_wipe")
 # pa_read/pa_write/pa_migrate need the presets too (the printer DB keeps values per preset)
 SETTINGS_COMMANDS = ("settings_scan", "settings_apply", "pa_read", "pa_write", "pa_migrate")
 _startup_pull_done = False  # Spoolman -> Orca at start runs once per OrcaSlicer session
@@ -7338,6 +7655,11 @@ if orca is not None:
                 url = message.get("url")
                 if url in FAMILY_URLS:  # only the links this page shows
                     webbrowser.open(url)
+                return
+            if command == "open_export_folder":  # the printer database view's export folder, nothing else
+                folder = pa_db_export_dir()
+                if os.path.isdir(folder):
+                    webbrowser.open(pathlib.Path(folder).as_uri())
                 return
             try:
                 bundle = orca.host.preset_bundle()
@@ -7495,6 +7817,9 @@ if orca is not None:
                     if command == "save_material_map":
                         reply["map_saved"] = True
                     self._post(reply)
+                elif command in DB_COMMANDS:
+                    snap = dict(printer_info(bundle), meta=filament_meta(bundle))
+                    WORKER.submit(lambda worker: run_printer_db(worker, command, message, snap), self._post)
                 elif command in JOB_COMMANDS:
                     snap = printer_info(bundle) if command == "spoolman" else \
                         settings_snapshot(bundle) if command in SETTINGS_COMMANDS else \
@@ -7594,7 +7919,7 @@ if orca is not None:
             return spoolman_icon_path()
 
         def _post(self, reply):
-            if reply.get("error"):
+            if reply.get("error") and not reply.get("db"):
                 reply["error"] = "Spoolman not found: %s" % reply["error"]
             super()._post(reply)
 

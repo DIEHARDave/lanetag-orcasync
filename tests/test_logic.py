@@ -1089,6 +1089,46 @@ class CapsTest(unittest.TestCase):
         self.assertFalse(caps["pa_db"])
 
 
+class PrinterDbViewTest(unittest.TestCase):
+    FILAMENTS = {"SUNLU PLA": {"04": {"value": 0.0333, "source": "measured", "time": "2026-12-13T22:15:24Z"},
+                               "06_hf": {"value": 0.02, "source": "preset", "preset_value": 0.02}},
+                 "Old preset": {"04": 0.04}}
+
+    def test_rows_with_vendor_and_type(self):
+        rows = osp.printer_db_rows(self.FILAMENTS, {"SUNLU PLA": {"vendor": "SUNLU", "type": "PLA"}})
+        self.assertEqual([(r["preset"], r["vendor"], r["type"], r["nozzle_label"], r["value"], r["known"]) for r in rows],
+                         [("Old preset", "", "", "0.4", 0.04, False),
+                          ("SUNLU PLA", "SUNLU", "PLA", "0.4", 0.0333, True),
+                          ("SUNLU PLA", "SUNLU", "PLA", "0.6 HF", 0.02, True)])
+
+    def test_export_round_trip(self):
+        text = json.dumps({"kind": "lanetag_pa", "version": 1, "filaments": self.FILAMENTS})
+        incoming, skipped = osp.pa_db_import_data(text)
+        self.assertEqual(skipped, 0)
+        self.assertEqual(incoming["SUNLU PLA"]["04"], {"value": 0.0333, "source": "measured",
+                                                      "time": "2026-12-13T22:15:24Z"})
+        self.assertEqual(incoming["SUNLU PLA"]["06_hf"]["preset_value"], 0.02)
+        self.assertEqual(incoming["Old preset"]["04"]["source"], "migrated")  # a bare number
+
+    def test_import_checks(self):
+        incoming, skipped = osp.pa_db_import_data(json.dumps({"A": {"04": 0.03, "x": 0.02, "06": 50}, "B": []}))
+        self.assertEqual(list(incoming), ["A"])
+        self.assertEqual(skipped, 3)
+        for bad in ("not json", "[]", json.dumps({"A": {"04": "x"}})):
+            with self.assertRaises(ValueError):
+                osp.pa_db_import_data(bad)
+
+    def test_merge_and_replace(self):
+        current = {"SUNLU PLA": {"04": {"value": 0.03}}, "Keep": {"04": {"value": 0.05}}}
+        incoming = {"SUNLU PLA": {"04": {"value": 0.0333}, "06": {"value": 0.02}}, "Keep": {"04": {"value": 0.05}}}
+        merged, added, changed, same = osp.merge_pa_db(current, incoming)
+        self.assertEqual((added, changed, same), (1, 1, 1))
+        self.assertEqual(merged["SUNLU PLA"]["04"]["value"], 0.0333)
+        self.assertEqual(current["SUNLU PLA"]["04"]["value"], 0.03)   # not changed in place
+        merged, added, changed, same = osp.merge_pa_db(current, {"New": {"04": {"value": 0.04}}}, replace=True)
+        self.assertEqual(list(merged), ["New"])
+
+
 class SpoolmanTabSettingTest(unittest.TestCase):
     def setUp(self):
         import tempfile
