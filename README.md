@@ -35,8 +35,16 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 
 Then restart OrcaSlicer. Two tabs appear in the top bar, next to Device:
 
-- **LaneTag**: the selected printer and its address at the top, then three groups: **Sync with the printer** (Sync and Map to Filament List, Sync Filament List from Printer, backup lanes), **Settings** (export window and export step, material map, pressure advance) and **Spoolman** (filament settings, Create missing presets, filament ids, Spoolman server).
-- **Spoolman**: Spoolman's own web interface. The address comes from the `[spoolman]` server setting of the printer's Moonraker, or from the Spoolman server setting when one is set.
+- **LaneTag**: the selected printer and its address at the top, then three groups: **Sync with the printer** (Sync and Map to Filament List, Sync Filament List from Printer, backup lanes), **Settings** (export window and export step, material map, pressure advance) and **Spoolman** (the Spoolman tab switch, filament settings, Create missing presets, filament ids, Spoolman server). Settings and Spoolman start folded: click a group's title to open it.
+- **Spoolman**: Spoolman's own web interface. The address comes from the `[spoolman]` server setting of the printer's Moonraker, or from the Spoolman server setting when one is set. Don't use Spoolman? Untick **Show the Spoolman tab** in the Spoolman group: the tab goes away at OrcaSlicer's next start (a plugin can't add or remove a tab while OrcaSlicer runs).
+
+The LaneTag tab shows only what the selected printer can use, and says what it hides and why. **Show anyway** brings the hidden sections back until you select another printer.
+
+- **No Spoolman** (no `[spoolman]` server in the printer's Moonraker and no Spoolman server set): both syncs, the material map, filament settings, Create missing presets and filament ids are hidden, since they all work with Spoolman spools. Pressure advance stays, in its printer database form (LaneTag for Klipper 0.14 or later), without the Spoolman field picker.
+- **No full AFC with LaneTag for Klipper 0.13 or later**: backup lanes are hidden.
+- **No LaneTag for Klipper and no Spoolman**: pressure advance is hidden too.
+
+When the printer can't be reached, every section shows.
 
 The plugin talks to the host in the selected printer preset's connection settings (`print_host`), so it follows whichever printer you select. A host without a port is tried on port 80 (Mainsail's or Fluidd's nginx) and then on 7125. Set the host in the printer preset's connection settings.
 

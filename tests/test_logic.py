@@ -1059,6 +1059,55 @@ class BackupPanelTest(unittest.TestCase):
         self.assertIn("full AFC", reply["message"])
 
 
+class CapsMoonraker:
+    """A printer for printer_caps(): status is LaneTag for Klipper's object, spoolman its [spoolman] server."""
+    def __init__(self, status, spoolman):
+        self.status, self.has_spoolman = status, spoolman
+
+    def query(self, *objects):
+        return {"lanetag_klipper": self.status} if self.status else {}
+
+    def spoolman_url(self):
+        if not self.has_spoolman:
+            raise RuntimeError("no [spoolman]")
+        return "http://spoolman:7912"
+
+
+class CapsTest(unittest.TestCase):
+    def test_no_spoolman_db_store(self):
+        caps = osp.printer_caps(CapsMoonraker({"pressure_advance": {"store": "moonraker", "setup": True}}, False))
+        self.assertEqual(caps, {"spoolman": False, "lanetag": True, "pa": True, "pa_db": True, "backup": False})
+
+    def test_plain_klipper_with_spoolman(self):
+        caps = osp.printer_caps(CapsMoonraker({}, True))
+        self.assertEqual(caps, {"spoolman": True, "lanetag": False, "pa": False, "pa_db": False, "backup": False})
+
+    def test_backup_lanes(self):
+        status = BackupMoonraker().query()["ff_nfc"]
+        caps = osp.printer_caps(CapsMoonraker(status, True))
+        self.assertTrue(caps["backup"])
+        self.assertFalse(caps["pa_db"])
+
+
+class SpoolmanTabSettingTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.dir = tempfile.mkdtemp()
+        self.saved = osp._settings_path
+        osp._settings_path = lambda: os.path.join(self.dir, "settings.json")
+
+    def tearDown(self):
+        osp._settings_path = self.saved
+        osp._spoolman_override = ""
+
+    def test_default_on_and_saved_off(self):
+        self.assertTrue(osp.load_settings()[osp.SPOOLMAN_TAB_KEY])
+        settings = osp.load_settings()
+        settings[osp.SPOOLMAN_TAB_KEY] = False
+        osp.save_settings(settings)
+        self.assertFalse(osp.load_settings()[osp.SPOOLMAN_TAB_KEY])
+
+
 class ExportTest(unittest.TestCase):
     def setUp(self):
         import tempfile

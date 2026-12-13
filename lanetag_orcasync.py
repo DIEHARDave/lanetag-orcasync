@@ -1459,6 +1459,9 @@ _spoolman_override = ""  # set by load_settings(); read by Moonraker.spoolman() 
 # (Spoolman -> Orca when OrcaSlicer starts; the presets load at the start after that).
 SETTINGS_AUTO_KEY = "settings_sync"
 SETTINGS_AUTO_CHOICES = ("off", "push", "pull")
+# The Spoolman tab in the top bar; plugins can't add or remove a tab while OrcaSlicer runs, so a change
+# applies at the next start.
+SPOOLMAN_TAB_KEY = "spoolman_tab"
 
 
 def moonraker_candidates(host):
@@ -4229,12 +4232,22 @@ body { margin: 0; padding: 14px 20px; max-width: 980px; font: 13px/1.45 var(--or
        color: var(--orca-fg, CanvasText); background: var(--orca-bg, Canvas); }
 h2 { font-size: 14px; margin: 22px 0 6px; }
 h2:first-child { margin-top: 0; }
-/* Sections come in groups: Sync with the printer, Settings, Spoolman. */
+/* Sections come in groups: Sync with the printer, then Settings and Spoolman, which fold (closed at the start). */
 .group { border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px 12px; margin: 18px 0; }
-.group > h2 { font-size: 16px; margin: 0 0 4px; color: var(--a); }
+.group h2 { font-size: 16px; margin: 0 0 4px; color: var(--a); }
+details.group { padding-bottom: 10px; }
+details.group > summary { cursor: pointer; list-style: none; }
+details.group > summary::-webkit-details-marker { display: none; }
+details.group > summary h2 { display: inline; margin: 0; }
+details.group > summary::before { content: '\25B8'; color: var(--a); display: inline-block; width: 18px; }
+details.group[open] > summary::before { content: '\25BE'; }
+details.group[open] > summary { margin-bottom: 4px; }
+.gsum { opacity: .65; font-size: 12px; margin-left: 6px; }
 .group h3 { font-size: 14px; margin: 18px 0 6px; padding-top: 12px; border-top: 1px solid var(--line); }
-.group > h2 + h3 { border-top: none; padding-top: 0; margin-top: 8px; }
+.group .sec.first > h3 { border-top: none; padding-top: 0; margin-top: 8px; }
 .group h4 { font-size: 13px; margin: 14px 0 4px; }
+[hidden] { display: none !important; }  /* .row's flex would show a hidden row */
+.hidnote button { padding: 1px 8px; margin-left: 4px; font-size: 12px; }
 .tag { font-size: 11px; font-weight: 600; color: #fff; background: var(--a); border-radius: 8px; padding: 1px 7px;
        margin-left: 6px; vertical-align: 1px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
@@ -4288,12 +4301,14 @@ th { font-weight: 600; font-size: 12px; opacity: .8; }
 <div class="row low" id="exportWarn" style="display:none"></div>
 <div class="row dim">The printer selected in OrcaSlicer, and the address in its printer preset's connection settings.
 Every section below works on this printer.</div>
-<div class="row"><label>Low spool warning: below <input type="text" id="lowStock" style="width:40px;min-width:0"> % left</label>
+<div class="row sm-only"><label>Low spool warning: below <input type="text" id="lowStock" style="width:40px;min-width:0"> % left</label>
   <span class="dim">marks low spools in both syncs</span></div>
 </div>
 
 <section class="group"><h2>Sync with the printer</h2>
+<p class="note hidnote" hidden></p>
 
+<div class="sec" data-needs="spoolman" data-title="Sync and Map to Filament List">
 <h3>Sync and Map to Filament List <span class="tag">recommended</span></h3>
 <p class="note">Use this one most of the time. It reads what is loaded on the printer and maps it to the filaments
 already in your plate's list, so the plate keeps its filaments and colors. <b>Find lanes</b> picks a lane for each
@@ -4308,7 +4323,9 @@ replaces the slots behind your back.</p>
   <label><input type="checkbox" id="mapAll" disabled> Select all</label></div>
 <table id="mapTable" hidden><thead><tr><th title="Ticked slots get their lane's preset">Apply</th><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
 <div class="status" id="plateMapStatus"></div>
+</div>
 
+<div class="sec" data-needs="spoolman" data-title="Sync Filament List from Printer">
 <h3>Sync Filament List from Printer</h3>
 <p class="note">The simplest sync, like the AMS Sync button: it replaces your filament list with what the printer has
 loaded, each slot getting your preset for the Spoolman spool in that lane. It is harder to predict than Sync and Map
@@ -4323,7 +4340,9 @@ off until you tick them.</p>
 <div class="row"><button id="sync">Sync filament list now</button></div>
 <table id="syncTable" hidden><thead><tr><th>Slot</th><th>Spool</th><th>Left</th><th>Preset</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="syncStatus"></div>
+</div>
 
+<div class="sec" data-needs="backup" data-title="Backup lanes">
 <h3>Backup lanes</h3>
 <p class="note">On a printer with full AFC: when a lane runs out, AFC carries on from its backup lane. Set a
 backup for each lane here, or for one print in the export window, which starts from what is set here. <b>The
@@ -4333,10 +4352,14 @@ the next print. Needs LaneTag for Klipper 0.13 or later on the printer.</p>
   <button id="backupApply" disabled>Set backups on the printer</button></div>
 <table id="backupTable" hidden><thead><tr><th>Lane</th><th>Spool</th><th>Backup lane</th></tr></thead><tbody></tbody></table>
 <div class="status" id="backupStatus"></div>
+</div>
 </section>
 
-<section class="group"><h2>Settings</h2>
+<details class="group"><summary><h2>Settings</h2><span class="gsum">export window and step, material map,
+pressure advance</span></summary>
+<p class="note hidnote" hidden></p>
 
+<div class="sec">
 <h3>Export window and export step</h3>
 <p class="note">Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS; any other Klipper printer): at export, pick the
 head or lane for each tool, bed leveling, timelapse and auto PA. Add the LaneTag export step to the print preset's
@@ -4358,7 +4381,9 @@ as an unsaved edit whenever you select it.</p>
   <button id="stepAdd" disabled>Add the step to the ticked presets</button></div>
 <table id="stepTable" hidden><thead><tr><th></th><th>Process preset</th><th>Export step</th></tr></thead><tbody></tbody></table>
 <div class="status" id="stepStatus"></div>
+</div>
 
+<div class="sec" data-needs="spoolman" data-title="Material map">
 <h3>Material map</h3>
 <p class="note">For spools with no orca_preset field and no preset matching their name: pick Spoolman's material
 of the spool's filament, then search for the preset to use for it. The list holds the presets of that material
@@ -4367,9 +4392,11 @@ and does nothing for this printer. <b>Add</b> starts another line, until every m
 <div id="matRows"></div>
 <div class="row"><button id="saveMap">Save material map</button></div>
 <div class="status" id="mapStatus"></div>
+</div>
 
+<div class="sec" data-needs="pa spoolman" data-title="Pressure advance per printer">
 <h3>Pressure advance per printer</h3>
-<p class="note">Keeps one pressure advance per printer and nozzle type on each Spoolman filament, in the field
+<p class="note sm-only">Keeps one pressure advance per printer and nozzle type on each Spoolman filament, in the field
 pa_&lt;printer key&gt;_&lt;nozzle&gt; (diameter, and _hf for a high flow nozzle: pa_c5_04, pa_u1_06_hf).
 With LaneTag for Klipper 0.9 or later (<code>pa_record: True</code>) the printer writes its own auto pressure advance
 results there and reports its key, so <b>Auto</b> links this printer to the right field whatever the printer preset is
@@ -4379,15 +4406,25 @@ the spool each head had then). With the box below ticked, Sync Filament List fro
 printer's value for the printer preset's nozzle, as an unsaved preset edit, so the printer's own calibration can stay off.
 <b>Without Spoolman</b> (LaneTag for Klipper 0.14 or later) the printer keeps the values in its own Moonraker database,
 per OrcaSlicer filament preset and nozzle: <b>Read printer PA</b> then compares them with your presets, both ways.</p>
-<div class="row"><label>Spoolman field <select id="paKey"><option value="">Auto (from the printer)</option></select></label>
+<p class="note nosm-only" hidden>This printer has no Spoolman, so LaneTag for Klipper (0.14 or later) keeps one
+pressure advance per OrcaSlicer filament preset and nozzle in the printer's own Moonraker database. The printer records
+what it measures there, and with <b>Use printer DB values</b> on it uses that value in place of the slicer's.
+<b>Read printer PA</b> compares the printer's values with your filament presets, both ways: put the printer's value in
+a preset, or send a preset's value to the printer.</p>
+<div class="row sm-only"><label>Spoolman field <select id="paKey"><option value="">Auto (from the printer)</option></select></label>
   <input type="text" id="paNewKey" placeholder="new key: a-z 0-9 _" hidden style="width:150px;min-width:0">
   <button id="paRefresh">Refresh</button></div>
-<div class="row dim" id="paField"></div>
+<div class="row dim sm-only" id="paField"></div>
 <div id="paSetupBox" hidden>
-<p class="note">This printer: with <b>Use Spoolman values</b> on, the printer swaps the slicer pressure advance for the
+<p class="note" id="paSetupSm">This printer: with <b>Use Spoolman values</b> on, the printer swaps the slicer pressure advance for the
 loaded spool value in this field (pa_override); a spool without one keeps the slicer value. Printers that measure
 pressure advance themselves can also record each result there and measure only spools that have none yet.
 <b>Set up this printer</b> applies it at once (NFC_PA_SETUP) and creates the Spoolman field.</p>
+<p class="note" id="paSetupDb" hidden>This printer: with <b>Use printer DB values</b> on, the printer swaps the slicer
+pressure advance for the value in its Moonraker database for the print's filament preset and the head's nozzle
+(pa_override); a preset without one keeps the slicer value. Printers that measure pressure advance themselves can also
+record each result there and measure only presets that have none yet. <b>Set up this printer</b> applies it at once
+(NFC_PA_SETUP).</p>
 <div class="row"><label><input type="checkbox" id="paSetOverride"> <span id="paSetOverrideT">Use Spoolman values</span> (pa_override)</label>
   <label id="paSetRecordL"><input type="checkbox" id="paSetRecord"> Record measured values (pa_record)</label>
   <label id="paSetAutoL">Auto PA <select id="paSetAuto"><option value="off">printer decides</option>
@@ -4400,16 +4437,23 @@ pressure advance themselves can also record each result there and measure only s
 <table id="paMigrateTable" hidden><thead><tr><th>Preset</th><th>Nozzle</th><th>Value</th><th>Now there</th>
   <th>From</th></tr></thead><tbody></tbody></table>
 </div>
-<label class="row"><input type="checkbox" id="paApply"> Sync Filament List from Printer sets pressure advance from pa_&lt;printer key&gt;_&lt;nozzle&gt;</label>
+<label class="row sm-only"><input type="checkbox" id="paApply"> Sync Filament List from Printer sets pressure advance from pa_&lt;printer key&gt;_&lt;nozzle&gt;</label>
 <div class="row"><button id="paRead">Read printer PA</button>
   <button id="paWrite" disabled>Write selected to Spoolman</button></div>
 <table id="paTable" hidden><thead><tr><th></th><th id="paH1">Head</th><th id="paH2">Spoolman filament</th>
   <th id="paH3">Measured</th><th id="paH4">In Spoolman</th><th>Note</th></tr></thead><tbody></tbody></table>
 <div class="status" id="paStatus"></div>
-</section>
+</div>
+</details>
 
-<section class="group"><h2>Spoolman</h2>
+<details class="group"><summary><h2>Spoolman</h2><span class="gsum">Spoolman tab, filament settings, missing presets,
+filament ids, Spoolman server</span></summary>
+<p class="note hidnote" hidden></p>
+<label class="row"><input type="checkbox" id="spoolmanTab"> Show the Spoolman tab in OrcaSlicer's top bar (a change
+  applies at OrcaSlicer's next start: plugins can't add or remove a tab while it runs)</label>
+<div class="status" id="spoolmanTabStatus"></div>
 
+<div class="sec" data-needs="spoolman" data-title="Filament settings ↔ Spoolman">
 <h3>Filament settings ↔ Spoolman</h3>
 <p class="note">Copies the settings your presets set themselves (temperatures, flow ratio, pressure advance, max volumetric
 speed, cooling, shrinkage …) between each preset and the Spoolman filaments it matches, as Spoolman fields named
@@ -4426,7 +4470,9 @@ nothing in Orca. Presets updated from Spoolman load at OrcaSlicer's next start (
 <table id="settingsTable" hidden><thead><tr><th></th><th id="settingsHead1">Spoolman filament</th><th>Preset</th>
   <th>Changes</th></tr></thead><tbody></tbody></table>
 <div class="status" id="settingsStatus"></div>
+</div>
 
+<div class="sec" data-needs="spoolman" data-title="Create missing presets">
 <h3>Create missing presets</h3>
 <p class="note">Spoolman filaments no preset matches. Created presets are read-only templates named
 <b>LT-</b>&lt;name&gt; in the "LaneTag Presets" bundle. Tune one and save it as your own preset with the
@@ -4445,7 +4491,9 @@ but Create missing presets makes a template again.</p>
 <table id="replTable" hidden><thead><tr><th><input type="checkbox" id="replAll" title="Tick all"></th><th>Template</th>
   <th>Your preset</th></tr></thead><tbody></tbody></table>
 <div class="status" id="missStatus"></div>
+</div>
 
+<div class="sec" data-needs="spoolman" data-title="Filament ids for Spoolman">
 <h3>Filament ids for Spoolman</h3>
 <p class="note">Sets each Spoolman filament's orca_filament_id to the OrcaSlicer filament id of the preset it
 matches, so the printer's lane_data carries it and OrcaSlicer's own sync picks the right filament. Your own
@@ -4457,7 +4505,9 @@ is left unticked. Matches use the presets of the printer selected now.</p>
   <label><input type="checkbox" id="hideGeneric" checked> Hide shared Generic ids</label></div>
 <table id="idTable" hidden><thead><tr><th></th><th>Spoolman filament</th><th>Preset</th><th>Id</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="idStatus"></div>
+</div>
 
+<div class="sec">
 <h3>Spoolman server</h3>
 <p class="note">Leave this empty to use the Spoolman of the printer selected in OrcaSlicer: the <code>[spoolman]</code>
 server in that printer's <code>moonraker.conf</code>, reached through Moonraker. <b>An address here overrides that
@@ -4468,7 +4518,8 @@ Spoolman.</p>
   style="flex:1;min-width:280px" spellcheck="false">
   <button id="saveSpoolman">Save</button> <button id="clearSpoolman">Clear</button></div>
 <div class="status" id="spoolmanStatus"></div>
-</section>
+</div>
+</details>
 
 <h2>Diagnostics</h2>
 <p class="note">Sync, Auto apply and errors are written to events.jsonl next to the plugin's settings. Attach the log
@@ -4627,6 +4678,7 @@ function loadMat(text) {
 renderMat();
 $('saveMap').onclick = () => orca.postMessage({command: 'save_material_map', value: matRows
   .filter(r => r.key && r.preset.trim()).map(r => r.key + ' = ' + r.preset.trim()).join('\n')});
+$('spoolmanTab').onchange = () => orca.postMessage({command: 'save_spoolman_tab', value: $('spoolmanTab').checked});
 $('logLevel').onchange = () => orca.postMessage({command: 'save_log_level', value: $('logLevel').value});
 $('saveSpoolman').onclick = () => { status('spoolmanStatus', 'Checking…');
   orca.postMessage({command: 'save_spoolman', value: $('spoolmanUrl').value}); };
@@ -4723,6 +4775,46 @@ $('create').onclick = () => {
 };
 // Pressure advance link: paSaved = the key picked here ("" = Auto), paLink = the pa_link reply.
 let paSaved = '', paLink = null, paHost = null;
+// What the selected printer offers (printer_caps in the plugin): sections it can't use are hidden, with a note saying
+// which and why. null: not known (no printer, or it can't be reached), so everything shows.
+let caps = null, showAll = false;
+const NEED_WHY = {
+  spoolman: 'they need Spoolman, and this printer\'s Moonraker has no [spoolman] server (or set a Spoolman server in the Spoolman section)',
+  backup: 'it needs full AFC and LaneTag for Klipper 0.13 or later on the printer',
+  pa: 'it needs LaneTag for Klipper with pressure advance on the printer, or Spoolman'};
+function hasNeed(needs) {  // data-needs: any one of the words is enough
+  return !needs || needs.split(' ').some(n => n === 'pa' ? caps.pa : !!caps[n]);
+}
+function applyCaps() {
+  const known = caps && !showAll, sm = !caps || caps.spoolman;
+  document.querySelectorAll('.group').forEach(g => {
+    const hidden = {};
+    g.querySelectorAll('.sec').forEach(sec => {
+      const ok = !known || hasNeed(sec.dataset.needs);
+      sec.hidden = !ok;
+      if (!ok) {
+        const why = sec.dataset.needs.split(' ')[0];
+        (hidden[why] = hidden[why] || []).push(sec.dataset.title);
+      }
+    });
+    const first = [...g.querySelectorAll('.sec')].find(sec => !sec.hidden);
+    g.querySelectorAll('.sec').forEach(sec => sec.classList.toggle('first', sec === first));
+    const note = g.querySelector('.hidnote'), whys = Object.keys(hidden);
+    note.hidden = !whys.length;
+    note.innerHTML = whys.length ? 'Hidden for this printer: ' + whys.map(w => '<b>' + hidden[w].map(esc).join('</b>, <b>') +
+      '</b> (' + (hidden[w].length > 1 ? NEED_WHY[w] : NEED_WHY[w].replace('they need', 'it needs')) + ')').join('; ') +
+      '. <button class="minor">Show anyway</button>' : '';
+    if (g.contains($('spoolmanUrl'))) note.innerHTML = note.innerHTML.replace('in the Spoolman section', 'below');
+    const btn = note.querySelector('button');
+    if (btn) btn.onclick = () => { showAll = true; applyCaps(); };
+  });
+  // Spoolman-only rows inside sections that stay, and the no-Spoolman wording of pressure advance
+  document.querySelectorAll('.sm-only').forEach(el => el.hidden = !(sm || showAll));
+  document.querySelectorAll('.nosm-only').forEach(el => el.hidden = sm);
+  if (caps && caps.pa_db) $('paWrite').textContent = 'Apply selected';
+  renderPaKey();
+}
+function askCaps() { orca.postMessage({command: 'caps'}); }
 function renderPaKey() {
   const fields = ((paLink && paLink.fields) || []).slice();
   const own = paLink && paLink.printer;
@@ -4756,11 +4848,13 @@ function renderPaSetup(own) {
   $('paSetAutoL').hidden = !own.measures;
   $('paSetup').disabled = false;
   const db = own.store === 'moonraker';
+  $('paSetupSm').hidden = db;
+  $('paSetupDb').hidden = !db;
   $('paSetOverrideT').textContent = db ? 'Use printer DB values' : 'Use Spoolman values';
   $('paStoreRow').hidden = !own.store_setting;   // LaneTag for Klipper 0.14 or later
   $('paStoreText').textContent = 'Values kept in: ' + (db ? 'the printer DB (per OrcaSlicer preset)' : 'Spoolman');
   $('paToDb').hidden = db;
-  $('paToSpoolman').hidden = !db;
+  $('paToSpoolman').hidden = !db || !!(caps && !caps.spoolman);  // no Spoolman to move them to
 }
 $('paToDb').onclick = () => send('pa_migrate', {to: 'moonraker'});
 $('paToSpoolman').onclick = () => send('pa_migrate', {to: 'spoolman'});
@@ -4952,9 +5046,16 @@ orca.onMessage(m => {
   if (!m) return;
   if (m.printer !== undefined) {
     $('printer').textContent = m.printer;
-    if (paHost !== m.printer) orca.postMessage({command: 'material_presets'});  // presets follow the printer
+    if (paHost !== m.printer) { orca.postMessage({command: 'material_presets'}); askCaps(); }  // follow the printer
     if (paHost !== null && paHost !== m.printer) { paLink = null; askPaLink(); }  // another printer selected
     paHost = m.printer;
+  }
+  if (m.caps !== undefined) { caps = m.caps; showAll = false; applyCaps(); return; }
+  if (m.spoolman_tab !== undefined) $('spoolmanTab').checked = m.spoolman_tab;
+  if (m.spoolman_tab_saved) {
+    status('spoolmanTabStatus', 'Saved: the Spoolman tab ' + (m.spoolman_tab ? 'shows' : 'stays away') +
+      ' from OrcaSlicer\'s next start.');
+    return;
   }
   if (m.pa_link !== undefined) {
     if (m.pa_link) paLink = m.pa_link;
@@ -4989,7 +5090,7 @@ orca.onMessage(m => {
   }
   if (m.log_level !== undefined) $('logLevel').value = m.log_level;
   if (m.spoolman_override !== undefined && document.activeElement !== $('spoolmanUrl')) $('spoolmanUrl').value = m.spoolman_override;
-  if (m.spoolman_saved) { status('spoolmanStatus', m.error || m.message, !!m.error); return; }
+  if (m.spoolman_saved) { status('spoolmanStatus', m.error || m.message, !!m.error); askCaps(); return; }
   if (m.material_map !== undefined && !$('matRows').contains(document.activeElement)) loadMat(m.material_map);
   if (m.material_presets) { matPresets = m.material_presets; if (!$('matRows').contains(document.activeElement)) renderMat(); return; }
   if (m.map_saved) { status('mapStatus', m.message); return; }
@@ -6745,6 +6846,7 @@ def load_settings():
             if isinstance(mapping, dict) else {},
             LOG_LEVEL_KEY: level,
             SPOOLMAN_OVERRIDE_KEY: _spoolman_override,
+            SPOOLMAN_TAB_KEY: data.get(SPOOLMAN_TAB_KEY) is not False,
             EXPORT_KEY: data.get(EXPORT_KEY) if data.get(EXPORT_KEY) in EXPORT_MODES else "show",
             EXPORT_CHOICES_KEY: export_choices(data.get(EXPORT_CHOICES_KEY)),
             EXPORT_KLIPPER_CHOICES_KEY: export_choices(data[EXPORT_KLIPPER_CHOICES_KEY])
@@ -7115,6 +7217,34 @@ def run_pa_link(worker, snap, command="pa_link", message=None):
     return reply
 
 
+def printer_caps(moonraker):
+    """What the selected printer offers, so the LaneTag page shows only what can work there:
+    "spoolman" (the Spoolman server override, or a [spoolman] server in its Moonraker), "lanetag" (LaneTag for
+    Klipper answers), "pa" (it reports pressure advance), "pa_db" (it keeps values in its Moonraker database)
+    and "backup" (full AFC with backup lanes)."""
+    try:
+        spoolman = bool(moonraker.spoolman_url())
+    except RuntimeError:
+        spoolman = False
+    try:
+        status = lanetag_status(moonraker)
+    except RuntimeError:
+        status = {}
+    pa = status.get("pressure_advance") or {}
+    return {"spoolman": spoolman, "lanetag": bool(status), "pa": bool(pa),
+            "pa_db": pa.get("store") == "moonraker", "backup": backup_info(moonraker) is not None if status else False}
+
+
+def run_caps(worker, snap):
+    """Worker job: printer_caps() of the selected printer; {"caps": None} when it can't be reached (show all)."""
+    try:
+        return {"caps": printer_caps(worker.connect(snap.get("print_host"))), "caps_host": snap.get("print_host") or ""}
+    except Exception as error:
+        worker.moonraker = None
+        log_event("debug", "caps", host=snap.get("print_host"), error=str(error))
+        return {"caps": None, "caps_host": snap.get("print_host") or ""}
+
+
 def run_auto_apply(worker, snap, lanes):
     """Worker job: sync the lanes Auto apply found with a new spool."""
     if (snap.get("print_host") or None) != (AUTO_APPLY.host or None):
@@ -7257,6 +7387,14 @@ if orca is not None:
                         STEP_AUTO_ADD.check(bundle, settings, info, self._post)
                 elif command == "material_presets":
                     self._post({"material_presets": material_presets(preset_snapshot(bundle))})
+                elif command == "caps":
+                    info = printer_info(bundle)
+                    WORKER.submit(lambda worker: run_caps(worker, info), self._post)
+                elif command == "save_spoolman_tab":
+                    settings = load_settings()
+                    settings[SPOOLMAN_TAB_KEY] = bool(message.get("value"))
+                    save_settings(settings)
+                    self._post({"spoolman_tab": settings[SPOOLMAN_TAB_KEY], "spoolman_tab_saved": True})
                 elif command in ("log_read", "log_clear"):
                     if command == "log_clear":
                         clear_log()
@@ -7335,6 +7473,7 @@ if orca is not None:
                     reply = {"auto": settings[AUTO_KEY], "auto_apply": settings[AUTO_APPLY_KEY],
                              "low_stock": settings[LOW_STOCK_KEY], "log_level": settings[LOG_LEVEL_KEY],
                              "spoolman_override": settings[SPOOLMAN_OVERRIDE_KEY],
+                             "spoolman_tab": settings[SPOOLMAN_TAB_KEY],
                              "material_map": format_material_map(settings[MATERIAL_MAP_KEY]),
                              "settings_auto": settings[SETTINGS_AUTO_KEY],
                              "export_window": settings[EXPORT_KEY],
@@ -7577,7 +7716,12 @@ if orca is not None:
             except Exception:
                 pass
             orca.register_capability(LaneTagTab)
-            orca.register_capability(SpoolmanTab)
+            try:
+                show_tab = load_settings()[SPOOLMAN_TAB_KEY]
+            except Exception:
+                show_tab = True
+            if show_tab:
+                orca.register_capability(SpoolmanTab)
             orca.register_capability(U1Export)
             orca.register_capability(KlipperExport)
             orca.register_capability(ZmodExport)
