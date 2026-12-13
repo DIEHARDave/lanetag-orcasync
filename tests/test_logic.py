@@ -1528,6 +1528,12 @@ class PressureAdvanceDbTest(unittest.TestCase):
         row = osp.plan_pa_db(measured, {"Epelay PLA+": {"pressure_advance": 0.06}}, own2, ["04"])[0]
         self.assertEqual((row["direction"], row["write"]), ("printer", 0.06))
 
+    def test_measured_value_before_any_push_wins(self):
+        rows = osp.plan_pa_db({"Epelay PLA+": {"04": {"value": 0.035, "source": "measured"}}},
+                              {"Epelay PLA+": {"pressure_advance": 0.045}},
+                              {"Epelay PLA+": {"pressure_advance": 0.045}}, ["04"])
+        self.assertEqual((rows[0]["direction"], rows[0]["write"]), ("preset", 0.035))
+
     def test_pa_off_in_preset_is_not_pushed(self):
         own = {"Epelay PLA+": {"pressure_advance": 0.05, "enable_pressure_advance": False}}
         rows = osp.plan_pa_db({}, {"Epelay PLA+": {"pressure_advance": 0.05}}, own, ["04"])

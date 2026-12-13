@@ -1292,8 +1292,10 @@ def plan_pa_db(filaments, effective, own, nozzles):
                 row["status"] = "no such preset for this printer in OrcaSlicer"
             want = mine.get("pressure_advance")
             pushed = pa_db_entry_value({"value": (entry or {}).get("preset_value")})
+            # a value already on the printer with no push recorded (measured, migrated) wins: the
+            # preset only counts as changed against a value it pushed itself
             if want is not None and mine.get("enable_pressure_advance") is not False \
-                    and (db_value is None or (not same_setting("float", want, db_value)
+                    and (db_value is None or (pushed is not None and not same_setting("float", want, db_value)
                                               and not same_setting("float", want, pushed))):
                 row.update(direction="printer", write=float(want), changes=True,
                            status="preset value is new for the printer" if db_value is None
