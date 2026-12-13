@@ -220,6 +220,17 @@ Each Spoolman filament keeps one pressure advance value per printer and nozzle, 
 
 It runs `NFC_PA_SETUP` on the printer. The change takes effect at once, survives restarts, and creates the Spoolman field. Values get into the field three ways: the printer records them, you push a filament preset (its pressure advance goes into the selected printer's field), or you type them into Spoolman. The full guide, with the config options for setting this up by hand: [lanetag-klipper docs/pressure-advance.md](https://github.com/DIEHARDave/lanetag-klipper/blob/main/docs/pressure-advance.md).
 
+### Without Spoolman: the printer's database
+
+With LaneTag for Klipper 0.14 or later, a printer without Spoolman keeps the values in its own Moonraker database (namespace `lanetag_pa`). There's no spool to hang a value on, so each value belongs to the **OrcaSlicer filament preset** a head printed with, per nozzle. Recording, **Use printer DB values** (`pa_override`) and **Auto PA: only spools without a value** work the same way.
+
+**Read printer PA** then compares the printer's values with your presets, both ways:
+
+- **→ preset:** a value the printer measured (or one moved from Spoolman) differs from the preset. **Apply selected** writes it into the preset file; your own presets load it at OrcaSlicer's next start.
+- **→ printer DB:** you changed the preset's pressure advance since it last went to the printer, or the printer has no value for it yet. A value the printer measured stays until you change the preset again.
+
+**Move values to the printer DB…** and **Move values to Spoolman…** (in the set-up box) list what would be copied: Spoolman's `pa_<key>_<nozzle>` per matching preset (several filaments of one preset: their mean), or each preset's value onto every Spoolman filament that matches it. **Copy and switch the printer** copies them and switches the printer (`NFC_PA_SETUP STORE=moonraker`, or `STORE=auto` back to Spoolman). Nothing is deleted on the side you leave.
+
 ## Diagnostics
 
 Sync, Auto apply and errors are written to `events.jsonl` in `orca_plugins/plugin_data/lanetag-orcasync/`, next to the plugin's settings. The **Diagnostics** section of the **LaneTag** tab sets the log level (Off, Normal, or Detailed, which also logs every Auto apply check), shows the last 200 lines and clears the log. The log keeps about 1 MB: at 512 KB the file moves to `events.1.jsonl`. Attach it when you report a problem.

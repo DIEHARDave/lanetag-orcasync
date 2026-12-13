@@ -1145,7 +1145,13 @@ def printer_pa_link(moonraker):
             # NFC_PA_SETUP (LaneTag for Klipper after 0.9.1): offered, the printer measures PA itself
             "setup": bool(pa.get("setup")), "measures": bool(pa.get("measures")),
             "auto_calibrate": str(pa.get("auto_calibrate") or "off"),
-            "nozzles": {int(h): str(n) for h, n in (pa.get("nozzles") or {}).items() if str(h).isdigit()}}
+            "nozzles": {int(h): str(n) for h, n in (pa.get("nozzles") or {}).items() if str(h).isdigit()},
+            # LaneTag for Klipper 0.14: values in Spoolman, or in the printer's Moonraker database
+            # (no Spoolman): "spoolman"/"moonraker", the pa_store setting, nozzle keys and presets per head
+            "store": str(pa.get("store") or "spoolman"),
+            "store_setting": str(pa.get("store_setting") or ""),
+            "nozzle_keys": {int(h): str(n) for h, n in (pa.get("nozzle_keys") or {}).items() if str(h).isdigit()},
+            "presets": {int(h): str(n) for h, n in (pa.get("presets") or {}).items() if str(h).isdigit()}}
 
 
 def resolve_pa(moonraker, snap):
@@ -1216,7 +1222,10 @@ def pa_setup(moonraker, snap, message):
     state = "override %s" % ("on" if own.get("override") else "off")
     if own.get("measures"):
         state += ", record %s, auto PA %s" % ("on" if own.get("record") else "off", own.get("auto_calibrate"))
-    reply["message"] = "Printer set up (%s): %s. Spoolman field %s ready." % (script, state, ", ".join(fields))
+    if own.get("store") == "moonraker":
+        reply["message"] = "Printer set up (%s): %s. Values in the printer DB, per OrcaSlicer preset." % (script, state)
+    else:
+        reply["message"] = "Printer set up (%s): %s. Spoolman field %s ready." % (script, state, ", ".join(fields))
     return reply
 
 
@@ -1225,8 +1234,206 @@ def pa_link_reply(moonraker, snap):
     link = resolve_pa(moonraker, snap)
     if snap.get("pa_saved_key"):
         link = printer_pa_link(moonraker)
+    try:
+        fields = pa_fields(moonraker)
+    except RuntimeError:
+        fields = []  # no Spoolman: the printer DB holds the values (pa_store)
     return {"pa_link": {"printer": link, "key": snap["pa_key"], "source": snap["pa_source"],
-                        "fields": pa_fields(moonraker)}}
+                        "fields": fields}}
+
+
+# Pressure advance without Spoolman (LaneTag for Klipper 0.14, pa_store): the printer keeps its values in its
+# own Moonraker database, namespace lanetag_pa, key "filaments": {preset name: {nozzle: {"value", "source",
+# "time", "preset_value"}}}. A value belongs to the OrcaSlicer filament preset a head printed with.
+# "preset_value" is the preset's pressure advance when it last went to the printer (or came from it), so a
+# preset changed since then is pushed again, and a value the printer measured stays until then.
+
+PA_DB_NAMESPACE = "lanetag_pa"
+PA_DB_FILAMENTS = "filaments"
+
+
+def pa_db_filaments(moonraker):
+    value = moonraker.database(PA_DB_NAMESPACE).get(PA_DB_FILAMENTS)
+    return value if isinstance(value, dict) else {}
+
+
+def pa_db_entry_value(entry):
+    raw = entry.get("value") if isinstance(entry, dict) else entry
+    return float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
+
+
+def pa_db_nozzles(link, snap):
+    """The nozzle keys values are kept for here: the printer's heads, else the printer preset's."""
+    found = sorted(set((link or {}).get("nozzle_keys", {}).values()))
+    return found or ([snap["nozzle"]] if snap.get("nozzle") else ["04"])
+
+
+def plan_pa_db(filaments, effective, own, nozzles):
+    """Rows for the printer DB <-> preset table.
+
+    filaments: the DB's filaments; effective: {preset: settings as the preset has them}; own: {preset: its
+    own settings} (user and bundle presets, the ones a value can be written into); nozzles: the keys that
+    count here. Direction "preset": a value the printer has (measured or migrated) goes into the preset.
+    Direction "printer": a preset whose own pressure advance changed since it last went to the printer
+    (or the printer has none yet) goes into the DB."""
+    rows = []
+    for nozzle in nozzles:
+        label = nozzle_label(nozzle)
+        for name in sorted(set(filaments) | set(own), key=str.casefold):
+            entry = (filaments.get(name) or {}).get(nozzle)
+            entry = entry if isinstance(entry, dict) else ({"value": entry} if entry is not None else None)
+            db_value = pa_db_entry_value(entry) if entry else None
+            mine = own.get(name) or {}
+            current = (effective.get(name) or {}).get("pressure_advance")
+            row = {"preset_name": name, "nozzle": nozzle, "nozzle_label": label, "printer": db_value,
+                   "source": (entry or {}).get("source", ""), "preset": current, "direction": "", "write": None,
+                   "status": "", "changes": False}
+            if name not in effective:
+                row["status"] = "no such preset for this printer in OrcaSlicer"
+            want = mine.get("pressure_advance")
+            pushed = pa_db_entry_value({"value": (entry or {}).get("preset_value")})
+            if want is not None and mine.get("enable_pressure_advance") is not False \
+                    and (db_value is None or (not same_setting("float", want, db_value)
+                                              and not same_setting("float", want, pushed))):
+                row.update(direction="printer", write=float(want), changes=True,
+                           status="preset value is new for the printer" if db_value is None
+                           else "preset changed since it went to the printer")
+            elif db_value is not None and name in own and not same_setting("float", db_value, current):
+                row.update(direction="preset", write=db_value, changes=True,
+                           status="%s on the printer" % (row["source"] or "value"))
+            elif db_value is None and want is None:
+                continue  # nothing on either side
+            rows.append(row)
+    return rows
+
+
+def read_pa_db(moonraker, snap, link):
+    return plan_pa_db(pa_db_filaments(moonraker), snap.get("effective") or {}, own_settings_by_preset(snap),
+                      pa_db_nozzles(link, snap))
+
+
+def write_pa_db(moonraker, snap, link, items):
+    """Apply ticked rows: {"preset_name", "nozzle", "direction"}; the value comes from a fresh plan.
+    Returns (written into presets, written into the printer, presets needing a restart)."""
+    rows = {(r["preset_name"], r["nozzle"], r["direction"]): r for r in read_pa_db(moonraker, snap, link)}
+    filaments = pa_db_filaments(moonraker)
+    to_presets, to_printer, restart = 0, 0, []
+    for item in items:
+        row = rows.get((item.get("preset_name"), item.get("nozzle"), item.get("direction")))
+        if not row or not row["changes"]:
+            continue
+        values = dict(filaments.get(row["preset_name"]) or {})
+        entry = dict(values.get(row["nozzle"]) or {}) if isinstance(values.get(row["nozzle"]), dict) else {}
+        if row["direction"] == "preset":
+            info = (snap.get("others") or {}).get(row["preset_name"]) or {}
+            path = info.get("file")
+            if not path:
+                continue
+            bundle = row["preset_name"].startswith("_local/")
+            apply_to_preset_file(path, {"pressure_advance": row["write"], "enable_pressure_advance": True},
+                                 None if bundle else path[:-5] + ".info")
+            if not bundle:
+                restart.append(info.get("label") or row["preset_name"])
+            entry["preset_value"] = row["write"]
+            to_presets += 1
+        else:
+            entry.update(value=row["write"], source="preset", preset_value=row["write"], time=utc_now_text())
+            to_printer += 1
+        values[row["nozzle"]] = entry
+        filaments[row["preset_name"]] = values
+    if to_presets or to_printer:
+        moonraker.set_database(PA_DB_NAMESPACE, PA_DB_FILAMENTS, filaments)
+    return to_presets, to_printer, restart
+
+
+def utc_now_text():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def plan_pa_migrate(filaments_db, spoolman_filaments, candidates, key, nozzles, to):
+    """Rows for moving pressure advance between Spoolman (pa_<key>_<nozzle> on each filament) and the
+    printer DB (per preset). to="moonraker": each Spoolman value goes to the preset its filament matches
+    (several filaments of one preset with different values: their mean). to="spoolman": each DB value goes to
+    every Spoolman filament matching that preset."""
+    rows = []
+    if to == "moonraker":
+        found = {}  # (preset, nozzle) -> [values]
+        for fil in spoolman_filaments:
+            cand, _why = match_filament(fil, candidates)
+            if cand is None:
+                continue
+            for nozzle in nozzles:
+                value = setting_from_spoolman("float", (fil.get("extra") or {}).get(pa_field(key, nozzle)))
+                if value is not None:
+                    found.setdefault((cand["name"], nozzle), []).append((value, filament_label(fil)))
+        for (name, nozzle), values in sorted(found.items(), key=lambda kv: (kv[0][0].casefold(), kv[0][1])):
+            mean = round(sum(v for v, _ in values) / len(values), 4)
+            current = pa_db_entry_value(((filaments_db.get(name) or {}).get(nozzle)) or {})
+            rows.append({"preset_name": name, "nozzle": nozzle, "value": mean, "current": current,
+                         "from": ", ".join(label for _, label in values),
+                         "changes": not same_setting("float", mean, current)})
+        return rows
+    for name, values in sorted(filaments_db.items(), key=lambda kv: kv[0].casefold()):
+        if not isinstance(values, dict):
+            continue
+        matching = []
+        for fil in spoolman_filaments:
+            cand, _why = match_filament(fil, candidates)
+            if cand is not None and cand["name"] == name:
+                matching.append(fil)
+        for nozzle in nozzles:
+            value = pa_db_entry_value(values.get(nozzle) or {})
+            if value is None:
+                continue
+            for fil in matching:
+                current = setting_from_spoolman("float", (fil.get("extra") or {}).get(pa_field(key, nozzle)))
+                rows.append({"preset_name": name, "nozzle": nozzle, "value": value, "current": current,
+                             "filament_id": fil.get("id"), "from": filament_label(fil),
+                             "changes": not same_setting("float", value, current)})
+            if not matching:
+                rows.append({"preset_name": name, "nozzle": nozzle, "value": value, "current": None,
+                             "filament_id": None, "from": "", "changes": False,
+                             "status": "no Spoolman filament matches this preset"})
+    return rows
+
+
+def pa_migrate(moonraker, snap, link, to, apply=False):
+    """Plan (apply=False) or do the move to "moonraker" or "spoolman"; applying also switches the printer
+    (NFC_PA_SETUP STORE=moonraker, or STORE=auto: Spoolman when Moonraker has it)."""
+    if to not in ("moonraker", "spoolman"):
+        raise ValueError("Move pressure advance to moonraker or spoolman")
+    if not link:
+        raise RuntimeError("This printer reports no pressure advance: update LaneTag for Klipper on it")
+    key = snap.get("pa_key") or link["key"]
+    nozzles = pa_db_nozzles(link, snap)
+    spoolman_filaments = moonraker.spoolman("/v1/filament") or []
+    filaments_db = pa_db_filaments(moonraker)
+    rows = plan_pa_migrate(filaments_db, spoolman_filaments, snap["candidates"], key, nozzles, to)
+    if not apply:
+        return rows, 0, ""
+    written = 0
+    if to == "moonraker":
+        for row in rows:
+            if not row["changes"]:
+                continue
+            values = dict(filaments_db.get(row["preset_name"]) or {})
+            entry = values.get(row["nozzle"]) if isinstance(values.get(row["nozzle"]), dict) else {}
+            values[row["nozzle"]] = dict(entry, value=row["value"], source="migrated", time=utc_now_text())
+            filaments_db[row["preset_name"]] = values
+            written += 1
+        if written:
+            moonraker.set_database(PA_DB_NAMESPACE, PA_DB_FILAMENTS, filaments_db)
+        script = "NFC_PA_SETUP STORE=moonraker"
+    else:
+        for nozzle in nozzles:
+            items = [{"filament_id": r["filament_id"], "value": r["value"]} for r in rows
+                     if r["changes"] and r["nozzle"] == nozzle and r.get("filament_id") is not None]
+            if items:
+                written += write_printer_pa(moonraker, key, items, nozzle)
+        script = "NFC_PA_SETUP STORE=auto"
+    if link.get("setup"):
+        moonraker.gcode(script)
+    return rows, written, script
 
 
 # Moonraker and Spoolman
@@ -1389,6 +1596,15 @@ class Moonraker:
         except (RuntimeError, ValueError):
             return ""
         return normalize_color((spool.get("filament") or {}).get("color_hex"))
+
+    def database(self, namespace):
+        """A Moonraker database namespace ({} when it does not exist yet)."""
+        value = self._request("/server/database/item?namespace=" + urllib.parse.quote(namespace),
+                              missing={}).get("result", {}).get("value")
+        return value if isinstance(value, dict) else {}
+
+    def set_database(self, namespace, key, value):
+        return self._request("/server/database/item", {"namespace": namespace, "key": key, "value": value})
 
     def query(self, *objects):
         """Klipper status of the named printer objects ({} for one Klipper doesn't have)."""
@@ -4138,7 +4354,9 @@ results there and reports its key, so <b>Auto</b> links this printer to the righ
 called. Pick a field instead to share another printer's values, or for a printer that reports none.
 <b>Read printer PA</b> takes the values the printer last measured per head (its save_variables pa_t0, pa_t1 …, with
 the spool each head had then). With the box below ticked, Direct Sync sets each slot's pressure advance from this
-printer's value for the printer preset's nozzle, as an unsaved preset edit, so the printer's own calibration can stay off.</p>
+printer's value for the printer preset's nozzle, as an unsaved preset edit, so the printer's own calibration can stay off.
+<b>Without Spoolman</b> (LaneTag for Klipper 0.14 or later) the printer keeps the values in its own Moonraker database,
+per OrcaSlicer filament preset and nozzle: <b>Read printer PA</b> then compares them with your presets, both ways.</p>
 <div class="row"><label>Spoolman field <select id="paKey"><option value="">Auto (from the printer)</option></select></label>
   <input type="text" id="paNewKey" placeholder="new key: a-z 0-9 _" hidden style="width:150px;min-width:0">
   <button id="paRefresh">Refresh</button></div>
@@ -4148,17 +4366,23 @@ printer's value for the printer preset's nozzle, as an unsaved preset edit, so t
 loaded spool value in this field (pa_override); a spool without one keeps the slicer value. Printers that measure
 pressure advance themselves can also record each result there and measure only spools that have none yet.
 <b>Set up this printer</b> applies it at once (NFC_PA_SETUP) and creates the Spoolman field.</p>
-<div class="row"><label><input type="checkbox" id="paSetOverride"> Use Spoolman values (pa_override)</label>
+<div class="row"><label><input type="checkbox" id="paSetOverride"> <span id="paSetOverrideT">Use Spoolman values</span> (pa_override)</label>
   <label id="paSetRecordL"><input type="checkbox" id="paSetRecord"> Record measured values (pa_record)</label>
   <label id="paSetAutoL">Auto PA <select id="paSetAuto"><option value="off">printer decides</option>
     <option value="missing">only spools without a value</option><option value="always">every print</option></select></label>
   <button id="paSetup">Set up this printer</button></div>
+<div class="row" id="paStoreRow" hidden><span id="paStoreText" class="dim"></span>
+  <button id="paToDb">Move values to the printer DB…</button>
+  <button id="paToSpoolman">Move values to Spoolman…</button>
+  <button id="paMigrate" hidden>Copy and switch the printer</button></div>
+<table id="paMigrateTable" hidden><thead><tr><th>Preset</th><th>Nozzle</th><th>Value</th><th>Now there</th>
+  <th>From</th></tr></thead><tbody></tbody></table>
 </div>
 <label class="row"><input type="checkbox" id="paApply"> Direct Sync sets pressure advance from pa_&lt;printer key&gt;_&lt;nozzle&gt;</label>
 <div class="row"><button id="paRead">Read printer PA</button>
   <button id="paWrite" disabled>Write selected to Spoolman</button></div>
-<table id="paTable" hidden><thead><tr><th></th><th>Head</th><th>Spoolman filament</th><th>Measured</th>
-  <th>In Spoolman</th><th>Note</th></tr></thead><tbody></tbody></table>
+<table id="paTable" hidden><thead><tr><th></th><th id="paH1">Head</th><th id="paH2">Spoolman filament</th>
+  <th id="paH3">Measured</th><th id="paH4">In Spoolman</th><th>Note</th></tr></thead><tbody></tbody></table>
 <div class="status" id="paStatus"></div>
 
 <h2>Filament settings ↔ Spoolman</h2>
@@ -4238,15 +4462,15 @@ const $ = id => document.getElementById(id);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // Each command reports in its own section.
 const SECTION = {sync: 'syncStatus', map_plate: 'plateMapStatus', map_apply: 'plateMapStatus', backup_read: 'backupStatus', backup_apply: 'backupStatus', set_remaining: 'syncStatus', scan: 'missStatus', create: 'missStatus', scan_replaced: 'missStatus', delete_replaced: 'missStatus', scan_ids: 'idStatus', write_ids: 'idStatus',
-                 settings_scan: 'settingsStatus', settings_apply: 'settingsStatus', pa_read: 'paStatus', pa_write: 'paStatus'};
-let missing = [], replaced = [], replEvery = false, ids = [], settingsRows = [], settingsDir = '', paRows = [], busy = false, last = 'sync';
+                 settings_scan: 'settingsStatus', settings_apply: 'settingsStatus', pa_read: 'paStatus', pa_write: 'paStatus', pa_migrate: 'paStatus'};
+let missing = [], replaced = [], replEvery = false, ids = [], settingsRows = [], settingsDir = '', paRows = [], paDb = false, paMigrateTo = '', busy = false, last = 'sync';
 function setBusy(value) {
   busy = value;
   $('backupApply').disabled = value || !backupRows.length;
   ['sync', 'mapPlate', 'backupRead', 'scan', 'scanRepl', 'scanAll', 'scanIds', 'findPush', 'findPull', 'paRead'].forEach(id => $(id).disabled = value);
   $('deleteRepl').disabled = value || !replaced.length;
   mapButtons();
-  $('paWrite').disabled = value || !paRows.some(r => r.filament_id != null);
+  $('paWrite').disabled = value || !paRows.some(r => paDb ? r.changes : r.filament_id != null);
   $('applySettings').disabled = value || !settingsRows.some(settingsChanges);
   $('create').disabled = value || !missing.length;
   $('writeIds').disabled = value || !ids.some(r => r.filament_id && r.filament_id !== r.current);
@@ -4505,6 +4729,24 @@ function renderPaSetup(own) {
   $('paSetRecordL').hidden = !own.measures;
   $('paSetAutoL').hidden = !own.measures;
   $('paSetup').disabled = false;
+  const db = own.store === 'moonraker';
+  $('paSetOverrideT').textContent = db ? 'Use printer DB values' : 'Use Spoolman values';
+  $('paStoreRow').hidden = !own.store_setting;   // LaneTag for Klipper 0.14 or later
+  $('paStoreText').textContent = 'Values kept in: ' + (db ? 'the printer DB (per OrcaSlicer preset)' : 'Spoolman');
+  $('paToDb').hidden = db;
+  $('paToSpoolman').hidden = !db;
+}
+$('paToDb').onclick = () => send('pa_migrate', {to: 'moonraker'});
+$('paToSpoolman').onclick = () => send('pa_migrate', {to: 'spoolman'});
+$('paMigrate').onclick = () => { if (paMigrateTo) send('pa_migrate', {to: paMigrateTo, apply: true}); };
+function renderPaMigrate(rows, to) {
+  paMigrateTo = to || '';
+  $('paMigrateTable').hidden = !rows.length;
+  $('paMigrate').hidden = !paMigrateTo || (!rows.length && to === undefined);
+  $('paMigrate').textContent = 'Copy and switch the printer to ' + (to === 'moonraker' ? 'its DB' : 'Spoolman');
+  $('paMigrateTable').tBodies[0].innerHTML = rows.map(r => '<tr><td>' + esc(r.preset_name) + '</td><td>' +
+    esc(r.nozzle) + '</td><td>' + r.value + '</td><td>' + (r.current == null ? '<span class="dim">—</span>' : r.current) +
+    '</td><td class="dim">' + esc(r.status || r.from || '') + (r.changes ? '' : ' (same)') + '</td></tr>').join('');
 }
 function askPaLink() { orca.postMessage({command: 'pa_link'}); }
 $('paKey').onchange = () => {
@@ -4525,13 +4767,30 @@ $('paWrite').onclick = () => {
   const items = [];
   document.querySelectorAll('#paTable tbody tr[data-i]').forEach(tr => {
     const box = tr.querySelector('input[type=checkbox]'), r = paRows[Number(tr.dataset.i)];
-    if (box && box.checked) items.push({filament_id: r.filament_id, value: r.write});
+    if (box && box.checked) items.push(paDb ? {preset_name: r.preset_name, nozzle: r.nozzle, direction: r.direction}
+                                            : {filament_id: r.filament_id, value: r.write});
   });
   if (items.length) send('pa_write', {items});
 };
-function renderPa(rows) {
+function renderPa(rows, db) {
   paRows = rows;
+  paDb = !!db;
   $('paTable').hidden = false;
+  [['paH1', 'Nozzle', 'Head'], ['paH2', 'Preset', 'Spoolman filament'], ['paH3', 'Printer DB', 'Measured'],
+   ['paH4', 'Preset now', 'In Spoolman']].forEach(([id, a, b]) => { $(id).textContent = paDb ? a : b; });
+  $('paWrite').textContent = paDb ? 'Apply selected' : 'Write selected to Spoolman';
+  if (paDb) {
+    const arrow = {preset: '→ preset', printer: '→ printer DB'};
+    $('paTable').tBodies[0].innerHTML = rows.map((r, i) => '<tr data-i="' + i + '"><td>' +
+      (r.direction ? '<input type="checkbox"' + (r.changes ? ' checked' : '') + '>' : '') + '</td><td>' +
+      esc(r.nozzle_label) + '</td><td>' + esc(r.preset_name) + '</td><td>' +
+      (r.printer == null ? '<span class="dim">—</span>' : r.printer) + '</td><td>' +
+      (r.preset == null ? '<span class="dim">—</span>' : esc(r.preset)) + '</td><td class="dim">' +
+      esc((r.direction ? arrow[r.direction] + ': ' : '') + (r.status || 'up to date')) + '</td></tr>').join('') ||
+      '<tr><td colspan="6" class="dim">No values</td></tr>';
+    $('paWrite').disabled = !rows.some(r => r.changes);
+    return;
+  }
   $('paTable').tBodies[0].innerHTML = rows.map((r, i) => '<tr data-i="' + i + '"><td>' +
     (r.filament_id != null ? '<input type="checkbox"' + (r.changes ? ' checked' : '') + '>' : '') + '</td><td>T' + r.head +
     '</td><td>' + esc(r.filament || '—') + (r.spool ? ' <span class="dim">#' + r.spool + '</span>' : '') + '</td><td>' + r.value +
@@ -4734,7 +4993,8 @@ orca.onMessage(m => {
   if (m.replaced) renderReplaced(m.replaced, m.replaced_every);
   if (m.ids) renderIds(m.ids);
   if (m.settings_rows) renderSettings(m.settings_rows, m.settings_direction);
-  if (m.pa_rows) renderPa(m.pa_rows);
+  if (m.pa_rows) renderPa(m.pa_rows, m.pa_db);
+  if (m.pa_migrate) renderPaMigrate(m.pa_migrate, m.pa_migrate_to);
   setBusy(false);
   if (m.message !== undefined || m.error)
     status(m.settings_rows ? 'settingsStatus' : SECTION[last] || 'syncStatus', m.error || m.message, !!m.error);
@@ -6645,8 +6905,36 @@ def run_command(worker, command, message, snap):
             return pa_link_reply(moonraker, snap)
         if command == "pa_setup":
             return pa_setup(moonraker, snap, message)
+        if command in ("pa_read", "pa_write", "pa_migrate"):
+            link = resolve_pa(moonraker, snap) or printer_pa_link(moonraker)
+            db = bool(link and link.get("store") == "moonraker")
+        if command == "pa_migrate":
+            to = message.get("to")
+            rows, written, script = pa_migrate(moonraker, snap, link, to, bool(message.get("apply")))
+            where = "the printer DB" if to == "moonraker" else "Spoolman"
+            if not message.get("apply"):
+                todo = sum(r["changes"] for r in rows)
+                return {"pa_migrate": rows, "pa_migrate_to": to,
+                        "message": "%d value(s) to copy to %s. Nothing changed yet." % (todo, where)}
+            reply = pa_link_reply(moonraker, snap)
+            reply.update(pa_migrate=[], message="Copied %d value(s) to %s%s." % (
+                written, where, "; printer switched (%s)" % script if link.get("setup") else
+                "; switch the printer by hand: pa_store in [lanetag_klipper]"))
+            return reply
+        if command == "pa_read" and db:
+            rows = read_pa_db(moonraker, snap, link)
+            todo = sum(r["changes"] for r in rows)
+            return {"pa_rows": rows, "pa_db": True, "message": (
+                "%d preset value(s) to update between OrcaSlicer and the printer DB." % todo if rows else
+                "The printer DB has no values yet and no preset sets pressure advance.")}
+        if command == "pa_write" and db:
+            to_presets, to_printer, restart = write_pa_db(moonraker, snap, link, message.get("items") or [])
+            rows = read_pa_db(moonraker, snap, link)
+            text = "Wrote %d value(s) into presets and %d into the printer DB." % (to_presets, to_printer)
+            if restart:
+                text += " Restart OrcaSlicer to load %s." % ", ".join(restart)
+            return {"pa_rows": rows, "pa_db": True, "message": text}
         if command in ("pa_read", "pa_write"):
-            resolve_pa(moonraker, snap)
             if not snap["pa_key"]:
                 return {"pa_rows": [], "message": "Not linked: this printer reports no pressure advance key. "
                                                   "Pick a Spoolman field above."}
@@ -6656,12 +6944,13 @@ def run_command(worker, command, message, snap):
                 return {"pa_rows": [], "message": "The printer has no measured values (pa_t0 … in save_variables). "
                                                   "Print once with its auto pressure advance on."}
             todo = len({r["filament_id"] for r in rows if r.get("changes")})
-            return {"pa_rows": rows, "message": "%d head(s) measured; %d filament(s) to update in %s." % (
+            return {"pa_rows": rows, "pa_db": False, "message": "%d head(s) measured; %d filament(s) to update in %s." % (
                 len(rows), todo, pa_field(snap["pa_key"], snap.get("nozzle") or ""))}
         if command == "pa_write":
             written = write_printer_pa(moonraker, snap["pa_key"], message.get("items") or [], snap.get("nozzle") or "")
             rows = read_printer_pa(moonraker, snap["pa_key"], snap.get("nozzle") or "")
-            return {"pa_rows": rows, "message": "Wrote %s on %d filament(s)." % (pa_field(snap["pa_key"], snap.get("nozzle") or ""), written)}
+            return {"pa_rows": rows, "pa_db": False,
+                    "message": "Wrote %s on %d filament(s)." % (pa_field(snap["pa_key"], snap.get("nozzle") or ""), written)}
     except RuntimeError:
         worker.moonraker = None  # the host may have gone down or changed: look again next time
         raise
@@ -6844,9 +7133,10 @@ AFTER_SYNC = AfterOrcaSync(WORKER)
 AUTO_APPLY = AutoApply(WORKER)
 JOB_COMMANDS = ("sync", "map_plate", "map_apply", "backup_read", "backup_apply", "set_remaining", "scan", "create", "scan_replaced",
                 "delete_replaced", "scan_ids", "write_ids", "spoolman", "settings_scan", "settings_apply",
-                "pa_read", "pa_write", "pa_link", "pa_setup")
-PA_COMMANDS = ("pa_read", "pa_write", "pa_link", "pa_setup")
-SETTINGS_COMMANDS = ("settings_scan", "settings_apply")
+                "pa_read", "pa_write", "pa_link", "pa_setup", "pa_migrate")
+PA_COMMANDS = ("pa_link", "pa_setup")
+# pa_read/pa_write/pa_migrate need the presets too (the printer DB keeps values per preset)
+SETTINGS_COMMANDS = ("settings_scan", "settings_apply", "pa_read", "pa_write", "pa_migrate")
 _startup_pull_done = False  # Spoolman -> Orca at start runs once per OrcaSlicer session
 
 

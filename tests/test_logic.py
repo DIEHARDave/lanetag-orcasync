@@ -551,7 +551,8 @@ class PrinterPaTest(unittest.TestCase):
         snap = {"pa_saved_key": "", "pa_apply": True}
         link = osp.resolve_pa(mr, snap)
         self.assertEqual(link, {"key": "c5", "name": "Creator 5", "record": True, "fields": {}, "override": False,
-                                "setup": False, "measures": False, "auto_calibrate": "off", "nozzles": {}})
+                                "setup": False, "measures": False, "auto_calibrate": "off", "nozzles": {},
+                                "store": "spoolman", "store_setting": "", "nozzle_keys": {}, "presets": {}})
         self.assertEqual((snap["pa_key"], snap["pa_field"], snap["pa_source"]), ("c5", "pa_c5", "printer"))
 
     def test_flsun_t1_object(self):
@@ -1497,3 +1498,69 @@ class SpoolmanOverrideTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PressureAdvanceDbTest(unittest.TestCase):
+    """Pressure advance without Spoolman: the printer's Moonraker DB keeps values per preset and nozzle."""
+
+    def test_measured_value_goes_to_the_preset(self):
+        rows = osp.plan_pa_db({"Sunlu PLA+ 2.0": {"04": {"value": 0.031, "source": "measured"}}},
+                              {"Sunlu PLA+ 2.0": {"pressure_advance": 0.04}},
+                              {"Sunlu PLA+ 2.0": {}}, ["04"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["direction"], rows[0]["write"], rows[0]["status"]),
+                         ("preset", 0.031, "measured on the printer"))
+
+    def test_preset_value_goes_to_the_printer_once(self):
+        effective = {"Epelay PLA+": {"pressure_advance": 0.05}}
+        own = {"Epelay PLA+": {"pressure_advance": 0.05}}
+        rows = osp.plan_pa_db({}, effective, own, ["04"])
+        self.assertEqual((rows[0]["direction"], rows[0]["write"]), ("printer", 0.05))
+        # pushed: printer has it, preset unchanged -> up to date
+        pushed = {"Epelay PLA+": {"04": {"value": 0.05, "source": "preset", "preset_value": 0.05}}}
+        self.assertFalse(osp.plan_pa_db(pushed, effective, own, ["04"])[0]["changes"])
+        # the printer measured since: its value goes to the preset, not the old preset value back
+        measured = {"Epelay PLA+": {"04": {"value": 0.033, "source": "measured", "preset_value": 0.05}}}
+        row = osp.plan_pa_db(measured, effective, own, ["04"])[0]
+        self.assertEqual((row["direction"], row["write"]), ("preset", 0.033))
+        # the preset is changed afterwards: it wins again
+        own2 = {"Epelay PLA+": {"pressure_advance": 0.06}}
+        row = osp.plan_pa_db(measured, {"Epelay PLA+": {"pressure_advance": 0.06}}, own2, ["04"])[0]
+        self.assertEqual((row["direction"], row["write"]), ("printer", 0.06))
+
+    def test_pa_off_in_preset_is_not_pushed(self):
+        own = {"Epelay PLA+": {"pressure_advance": 0.05, "enable_pressure_advance": False}}
+        rows = osp.plan_pa_db({}, {"Epelay PLA+": {"pressure_advance": 0.05}}, own, ["04"])
+        self.assertFalse(any(r["changes"] for r in rows))
+
+    def test_other_nozzle_only_listed_for_its_key(self):
+        rows = osp.plan_pa_db({"Epelay PLA+": {"06_hf": {"value": 0.02}}}, {"Epelay PLA+": {}},
+                              {"Epelay PLA+": {}}, ["04"])
+        self.assertEqual(rows, [])
+
+    def test_migrate_spoolman_to_db_means_per_preset(self):
+        fils = [{"id": 1, "name": "PLA+ 2.0", "material": "PLA", "vendor": {"name": "Sunlu"},
+                 "extra": {"pa_c5_04": "0.03", "orca_preset": json.dumps("Sunlu PLA+ 2.0")}},
+                {"id": 2, "name": "PLA+ 2.0 Red", "material": "PLA", "vendor": {"name": "Sunlu"},
+                 "extra": {"pa_c5_04": "0.04", "orca_preset": json.dumps("Sunlu PLA+ 2.0")}}]
+        rows = osp.plan_pa_migrate({}, fils, CANDIDATES, "c5", ["04"], "moonraker")
+        self.assertEqual([(r["preset_name"], r["nozzle"], r["value"], r["changes"]) for r in rows],
+                         [("Sunlu PLA+ 2.0", "04", 0.035, True)])
+
+    def test_migrate_db_to_spoolman_per_filament(self):
+        fils = [{"id": 1, "name": "PLA+ 2.0", "material": "PLA", "vendor": {"name": "Sunlu"},
+                 "extra": {"orca_preset": json.dumps("Sunlu PLA+ 2.0")}}]
+        db = {"Sunlu PLA+ 2.0": {"04": {"value": 0.031}}, "Nobody": {"04": {"value": 0.02}}}
+        rows = osp.plan_pa_migrate(db, fils, CANDIDATES, "c5", ["04"], "spoolman")
+        self.assertEqual([(r["preset_name"], r.get("filament_id"), r["changes"]) for r in rows],
+                         [("Nobody", None, False), ("Sunlu PLA+ 2.0", 1, True)])
+
+    def test_link_reports_store(self):
+        class FakeMoonraker:
+            def query(self, *objects):
+                return {"lanetag_klipper": {"pressure_advance": {
+                    "key": "c5", "store": "moonraker", "store_setting": "auto",
+                    "nozzle_keys": {"0": "04"}, "presets": {"0": "Sunlu PLA+ 2.0"}}}}
+        link = osp.printer_pa_link(FakeMoonraker())
+        self.assertEqual((link["store"], link["nozzle_keys"], link["presets"]),
+                         ("moonraker", {0: "04"}, {0: "Sunlu PLA+ 2.0"}))
