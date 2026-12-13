@@ -4850,6 +4850,8 @@ function renderPaSetup(own) {
   const db = own.store === 'moonraker';
   $('paSetupSm').hidden = db;
   $('paSetupDb').hidden = !db;
+  $('paSetAuto').querySelector('option[value=missing]').textContent =
+    db ? 'only presets without a value for the nozzle' : 'only spools without a value';
   $('paSetOverrideT').textContent = db ? 'Use printer DB values' : 'Use Spoolman values';
   $('paStoreRow').hidden = !own.store_setting;   // LaneTag for Klipper 0.14 or later
   $('paStoreText').textContent = 'Values kept in: ' + (db ? 'the printer DB (per OrcaSlicer preset)' : 'Spoolman');
