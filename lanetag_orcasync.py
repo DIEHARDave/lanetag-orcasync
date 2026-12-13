@@ -4807,6 +4807,10 @@ function applyCaps() {
     note.innerHTML = whys.length ? 'Hidden for this printer: ' + whys.map(w => '<b>' + hidden[w].map(esc).join('</b>, <b>') +
       '</b> (' + (hidden[w].length > 1 ? NEED_WHY[w] : NEED_WHY[w].replace('they need', 'it needs')) + ')').join('; ') +
       '. <button class="minor">Show anyway</button>' : '';
+    if (g.contains($('mapPlate')) && hidden.spoolman)  // the syncs go, the mapping at print time stays
+      note.insertAdjacentHTML('afterbegin', '<b>You still map filaments when you print:</b> with the LaneTag export ' +
+        'step in your process preset (Settings, Export window and export step), the export window opens at Print or ' +
+        'Export and lets you send each tool to a head or lane. ');
     if (g.contains($('spoolmanUrl'))) note.innerHTML = note.innerHTML.replace('in the Spoolman section', 'below');
     const btn = note.querySelector('button');
     if (btn) btn.onclick = () => { showAll = true; applyCaps(); };
