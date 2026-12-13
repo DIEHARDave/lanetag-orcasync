@@ -4318,6 +4318,9 @@ plate's color back, so the print uses that spool's settings. Slots start unticke
 <b>Select all</b>; an unticked slot keeps its preset. Do it before slicing. At export, the export window sends each
 tool to the lane that holds its filament. Leave both boxes under Sync Filament List from Printer unticked, so nothing
 replaces the slots behind your back.</p>
+<p class="note"><b>Printer with more than one head?</b> In the printer preset, set Printer settings → Multimaterial →
+extruder count higher than any file needs (10 to 12 is good) and save it. Otherwise, when a file with more filaments
+than that count opens and you switch to this printer, OrcaSlicer removes the extra filaments from the list.</p>
 <div class="row"><button id="mapPlate">Find lanes</button>
   <button id="mapApply" disabled>Apply presets, keep colors</button>
   <label><input type="checkbox" id="mapAll" disabled> Select all</label></div>
