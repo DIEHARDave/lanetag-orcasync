@@ -4229,6 +4229,14 @@ body { margin: 0; padding: 14px 20px; max-width: 980px; font: 13px/1.45 var(--or
        color: var(--orca-fg, CanvasText); background: var(--orca-bg, Canvas); }
 h2 { font-size: 14px; margin: 22px 0 6px; }
 h2:first-child { margin-top: 0; }
+/* Sections come in groups: Sync with the printer, Settings, Spoolman. */
+.group { border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px 12px; margin: 18px 0; }
+.group > h2 { font-size: 16px; margin: 0 0 4px; color: var(--a); }
+.group h3 { font-size: 14px; margin: 18px 0 6px; padding-top: 12px; border-top: 1px solid var(--line); }
+.group > h2 + h3 { border-top: none; padding-top: 0; margin-top: 8px; }
+.group h4 { font-size: 13px; margin: 14px 0 4px; }
+.tag { font-size: 11px; font-weight: 600; color: #fff; background: var(--a); border-radius: 8px; padding: 1px 7px;
+       margin-left: 6px; vertical-align: 1px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 /* A checkbox row keeps its text beside the box: long text wraps there instead of dropping below. */
 label.row { flex-wrap: nowrap; align-items: flex-start; }
@@ -4281,35 +4289,42 @@ th { font-weight: 600; font-size: 12px; opacity: .8; }
 <div class="row dim">The printer selected in OrcaSlicer, and the address in its printer preset's connection settings.
 Every section below works on this printer.</div>
 <div class="row"><label>Low spool warning: below <input type="text" id="lowStock" style="width:40px;min-width:0"> % left</label>
-  <span class="dim">marks spools in Direct Sync and Plate presets Sync</span></div>
+  <span class="dim">marks low spools in both syncs</span></div>
 </div>
 
-<h2>Direct Sync</h2>
-<p class="note">The simplest sync, like an AMS Sync button: puts your preset for each lane's Spoolman spool into
-its filament slot. Run OrcaSlicer's own Sync first when the number of lanes changes. Both boxes are off until you
-tick them.</p>
-<label class="row"><input type="checkbox" id="auto"> Also do this after OrcaSlicer's Sync, in the slots it filled
-  with your preset's built-in parent (click OrcaSlicer's Sync twice to get the lane colors back)</label>
-<label class="row"><input type="checkbox" id="autoApply"> Auto apply: when a lane gets a different spool, put its
-  preset in that slot (checks the printer every 10 seconds; every lane when you switch to another printer)</label>
-<div class="row"><button id="sync">Direct Sync now</button></div>
-<table id="syncTable" hidden><thead><tr><th>Slot</th><th>Spool</th><th>Left</th><th>Preset</th><th>Result</th></tr></thead><tbody></tbody></table>
-<div class="status" id="syncStatus"></div>
+<section class="group"><h2>Sync with the printer</h2>
 
-<h2>Plate presets Sync</h2>
-<p class="note">Syncs presets but keeps the plate's colors. Plate ready, but its colors don't match the lanes? Untick
-both Direct Sync boxes above, so nothing changes the slots. At export, the export window sends each tool to the
-lane that holds its filament. Find lanes shows those picks here and changes nothing. Apply presets, keep colors
-then gives each ticked slot the preset of the spool in its lane, keeping the plate's color, so the print uses that
-spool's settings. Slots start unticked: tick the ones to change, or Select all. An unticked slot keeps its
-preset. Do it before slicing.</p>
+<h3>Sync and Map to Filament List <span class="tag">recommended</span></h3>
+<p class="note">Use this one most of the time. It reads what is loaded on the printer and maps it to the filaments
+already in your plate's list, so the plate keeps its filaments and colors. <b>Find lanes</b> picks a lane for each
+slot (material first, then the closest color) and changes nothing; change a pick in the table if you want another
+lane. <b>Apply presets, keep colors</b> then gives each ticked slot the preset of the spool in its lane and puts the
+plate's color back, so the print uses that spool's settings. Slots start unticked: tick the ones to change, or
+<b>Select all</b>; an unticked slot keeps its preset. Do it before slicing. At export, the export window sends each
+tool to the lane that holds its filament. Leave both boxes under Sync Filament List from Printer unticked, so nothing
+replaces the slots behind your back.</p>
 <div class="row"><button id="mapPlate">Find lanes</button>
   <button id="mapApply" disabled>Apply presets, keep colors</button>
   <label><input type="checkbox" id="mapAll" disabled> Select all</label></div>
 <table id="mapTable" hidden><thead><tr><th title="Ticked slots get their lane's preset">Apply</th><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
 <div class="status" id="plateMapStatus"></div>
 
-<h2>Backup lanes</h2>
+<h3>Sync Filament List from Printer</h3>
+<p class="note">The simplest sync, like the AMS Sync button: it replaces your filament list with what the printer has
+loaded, each slot getting your preset for the Spoolman spool in that lane. It is harder to predict than Sync and Map
+to Filament List, and usually not what you want for a plate that is already set up: <b>it overwrites the slots and
+their colors</b>, so the colors in your print can change or swap, and the list can only hold as many filaments as the
+printer detects as loaded right now. Run OrcaSlicer's own Sync first when the number of lanes changes. Both boxes are
+off until you tick them.</p>
+<label class="row"><input type="checkbox" id="auto"> Also do this after OrcaSlicer's Sync, in the slots it filled
+  with your preset's built-in parent (click OrcaSlicer's Sync twice to get the lane colors back)</label>
+<label class="row"><input type="checkbox" id="autoApply"> Auto apply: when a lane gets a different spool, put its
+  preset in that slot (checks the printer every 10 seconds; every lane when you switch to another printer)</label>
+<div class="row"><button id="sync">Sync filament list now</button></div>
+<table id="syncTable" hidden><thead><tr><th>Slot</th><th>Spool</th><th>Left</th><th>Preset</th><th>Result</th></tr></thead><tbody></tbody></table>
+<div class="status" id="syncStatus"></div>
+
+<h3>Backup lanes</h3>
 <p class="note">On a printer with full AFC: when a lane runs out, AFC carries on from its backup lane. Set a
 backup for each lane here, or for one print in the export window, which starts from what is set here. <b>The
 printer clears every backup when a print exported with LaneTag ends</b>, so a backup lasts until the end of
@@ -4318,6 +4333,11 @@ the next print. Needs LaneTag for Klipper 0.13 or later on the printer.</p>
   <button id="backupApply" disabled>Set backups on the printer</button></div>
 <table id="backupTable" hidden><thead><tr><th>Lane</th><th>Spool</th><th>Backup lane</th></tr></thead><tbody></tbody></table>
 <div class="status" id="backupStatus"></div>
+</section>
+
+<section class="group"><h2>Settings</h2>
+
+<h3>Export window and export step</h3>
 <p class="note">Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS; any other Klipper printer): at export, pick the
 head or lane for each tool, bed leveling, timelapse and auto PA. Add the LaneTag export step to the print preset's
 Plugins list; its Config holds the step's own settings. <b>The U1 and Zmod windows need LaneTag for Klipper 0.9 or
@@ -4326,7 +4346,7 @@ later on the printer</b>, which applies the choices when the print starts; the K
   <option value="show">Show it at every export</option>
   <option value="auto">Don't show it: automatic heads, last choices</option>
   <option value="off">Off: export the file unchanged</option></select></label></div>
-<h3>Export step for this printer</h3>
+<h4>Export step for this printer</h4>
 <p class="note">OrcaSlicer keeps the export step in the process preset, not the printer, so every process preset
 you print with needs it. Pick the step for the selected printer, then add it to your own process presets below
 (OrcaSlicer reads them at its next start). Built-in process presets can't be saved: the box adds the step to one
@@ -4339,7 +4359,7 @@ as an unsaved edit whenever you select it.</p>
 <table id="stepTable" hidden><thead><tr><th></th><th>Process preset</th><th>Export step</th></tr></thead><tbody></tbody></table>
 <div class="status" id="stepStatus"></div>
 
-<h2>Material map</h2>
+<h3>Material map</h3>
 <p class="note">For spools with no orca_preset field and no preset matching their name: pick Spoolman's material
 of the spool's filament, then search for the preset to use for it. The list holds the presets of that material
 family the selected printer can use: yours first, then Generic ones. A name that is no such preset shows in red
@@ -4348,14 +4368,14 @@ and does nothing for this printer. <b>Add</b> starts another line, until every m
 <div class="row"><button id="saveMap">Save material map</button></div>
 <div class="status" id="mapStatus"></div>
 
-<h2>Pressure advance per printer</h2>
+<h3>Pressure advance per printer</h3>
 <p class="note">Keeps one pressure advance per printer and nozzle type on each Spoolman filament, in the field
 pa_&lt;printer key&gt;_&lt;nozzle&gt; (diameter, and _hf for a high flow nozzle: pa_c5_04, pa_u1_06_hf).
 With LaneTag for Klipper 0.9 or later (<code>pa_record: True</code>) the printer writes its own auto pressure advance
 results there and reports its key, so <b>Auto</b> links this printer to the right field whatever the printer preset is
 called. Pick a field instead to share another printer's values, or for a printer that reports none.
 <b>Read printer PA</b> takes the values the printer last measured per head (its save_variables pa_t0, pa_t1 …, with
-the spool each head had then). With the box below ticked, Direct Sync sets each slot's pressure advance from this
+the spool each head had then). With the box below ticked, Sync Filament List from Printer sets each slot's pressure advance from this
 printer's value for the printer preset's nozzle, as an unsaved preset edit, so the printer's own calibration can stay off.
 <b>Without Spoolman</b> (LaneTag for Klipper 0.14 or later) the printer keeps the values in its own Moonraker database,
 per OrcaSlicer filament preset and nozzle: <b>Read printer PA</b> then compares them with your presets, both ways.</p>
@@ -4380,14 +4400,17 @@ pressure advance themselves can also record each result there and measure only s
 <table id="paMigrateTable" hidden><thead><tr><th>Preset</th><th>Nozzle</th><th>Value</th><th>Now there</th>
   <th>From</th></tr></thead><tbody></tbody></table>
 </div>
-<label class="row"><input type="checkbox" id="paApply"> Direct Sync sets pressure advance from pa_&lt;printer key&gt;_&lt;nozzle&gt;</label>
+<label class="row"><input type="checkbox" id="paApply"> Sync Filament List from Printer sets pressure advance from pa_&lt;printer key&gt;_&lt;nozzle&gt;</label>
 <div class="row"><button id="paRead">Read printer PA</button>
   <button id="paWrite" disabled>Write selected to Spoolman</button></div>
 <table id="paTable" hidden><thead><tr><th></th><th id="paH1">Head</th><th id="paH2">Spoolman filament</th>
   <th id="paH3">Measured</th><th id="paH4">In Spoolman</th><th>Note</th></tr></thead><tbody></tbody></table>
 <div class="status" id="paStatus"></div>
+</section>
 
-<h2>Filament settings ↔ Spoolman</h2>
+<section class="group"><h2>Spoolman</h2>
+
+<h3>Filament settings ↔ Spoolman</h3>
 <p class="note">Copies the settings your presets set themselves (temperatures, flow ratio, pressure advance, max volumetric
 speed, cooling, shrinkage …) between each preset and the Spoolman filaments it matches, as Spoolman fields named
 orca_&lt;setting&gt;. A setting your preset doesn't set stays empty in Spoolman, and an empty Spoolman field changes
@@ -4404,7 +4427,7 @@ nothing in Orca. Presets updated from Spoolman load at OrcaSlicer's next start (
   <th>Changes</th></tr></thead><tbody></tbody></table>
 <div class="status" id="settingsStatus"></div>
 
-<h2>Create missing presets</h2>
+<h3>Create missing presets</h3>
 <p class="note">Spoolman filaments no preset matches. Created presets are read-only templates named
 <b>LT-</b>&lt;name&gt; in the "LaneTag Presets" bundle. Tune one and save it as your own preset with the
 <b>LT-</b> taken off the name: your preset then wins over the template.</p>
@@ -4423,10 +4446,10 @@ but Create missing presets makes a template again.</p>
   <th>Your preset</th></tr></thead><tbody></tbody></table>
 <div class="status" id="missStatus"></div>
 
-<h2>Filament ids for Spoolman</h2>
+<h3>Filament ids for Spoolman</h3>
 <p class="note">Sets each Spoolman filament's orca_filament_id to the OrcaSlicer filament id of the preset it
 matches, so the printer's lane_data carries it and OrcaSlicer's own sync picks the right filament. Your own
-presets share their built-in parent's id, which Direct Sync above then replaces with yours. An id is that of a
+presets share their built-in parent's id, which Sync Filament List from Printer then replaces with yours. An id is that of a
 built-in profile, so many presets share one; a Generic one (Generic PLA, …) adds nothing over the material and
 is left unticked. Matches use the presets of the printer selected now.</p>
 <div class="row"><button id="scanIds">Find filament ids</button>
@@ -4435,7 +4458,7 @@ is left unticked. Matches use the presets of the printer selected now.</p>
 <table id="idTable" hidden><thead><tr><th></th><th>Spoolman filament</th><th>Preset</th><th>Id</th><th>Result</th></tr></thead><tbody></tbody></table>
 <div class="status" id="idStatus"></div>
 
-<h2>Spoolman server</h2>
+<h3>Spoolman server</h3>
 <p class="note">Leave this empty to use the Spoolman of the printer selected in OrcaSlicer: the <code>[spoolman]</code>
 server in that printer's <code>moonraker.conf</code>, reached through Moonraker. <b>An address here overrides that
 for every printer:</b> the plugin, and the Spoolman tab, then talk to this Spoolman directly and ignore the printer's
@@ -4445,6 +4468,7 @@ Spoolman.</p>
   style="flex:1;min-width:280px" spellcheck="false">
   <button id="saveSpoolman">Save</button> <button id="clearSpoolman">Clear</button></div>
 <div class="status" id="spoolmanStatus"></div>
+</section>
 
 <h2>Diagnostics</h2>
 <p class="note">Sync, Auto apply and errors are written to events.jsonl next to the plugin's settings. Attach the log

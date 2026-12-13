@@ -11,7 +11,8 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 
 **Get it on Orca Cloud:** [cloud.orcaslicer.com/p/4ba12bf4a5aa](https://cloud.orcaslicer.com/p/4ba12bf4a5aa) adds it to OrcaSlicer in a few clicks.
 
-- **Direct Sync:** the simplest sync, like an AMS Sync button. For each lane the printer reports, it selects *your* filament preset for that slot. It uses the spool loaded in the lane, not just its material, so a spool of Sunlu HS PLA+ 2.0 gets your tuned "Sunlu HS PLA+ 2.0" preset instead of Generic PLA.
+- **Sync and Map to Filament List:** maps what is loaded on the printer to the filaments already in your plate, keeping the plate's colors, and gives each slot *your* preset for the spool in its lane.
+- **Sync Filament List from Printer:** the simplest sync, like the AMS Sync button. It replaces the filament list with the printer's lanes, selecting *your* filament preset for each. It uses the spool loaded in the lane, not just its material, so a spool of Sunlu HS PLA+ 2.0 gets your tuned "Sunlu HS PLA+ 2.0" preset instead of Generic PLA.
 - **Create missing presets:** for Spoolman filaments OrcaSlicer has no preset for, it creates template presets you can tune. Each one is named "LT-" plus the vendor and product line, for example "LT-Jayo PLA", inherits the closest built-in preset, and takes its temperatures and density from Spoolman.
 - **Export windows:** at export, pick the lane or head for each tool, bed leveling and timelapse, for the Snapmaker U1, the Flashforge Creator 5 and AD5X on Zmod, the AD5X on Kiln OS, and any other Klipper printer (FLSUN T1, Voron, …). **The U1 and Zmod windows need [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer**, which applies the choices when the print starts. The Kiln and Klipper windows need nothing on the printer.
 - **Filament ids for Spoolman:** writes each Spoolman filament's `orca_filament_id`, so the printer's `lane_data` carries a `filament_id` that OrcaSlicer's own sync understands.
@@ -20,7 +21,7 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 
 - An OrcaSlicer build with Python plugins (2.5 alpha or later).
 - A printer whose Moonraker publishes `lane_data` with a `spool_id` per lane, for example through AFC, zmod_afclite, [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper), [LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag), Happy Hare or HelixScreen.
-- For the U1 and Zmod export windows and the pressure advance **Auto** link: [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer. Without it the window still opens and writes the file, but the printer ignores the choices, and the window says so. Direct Sync, Plate presets Sync, the Kiln export window and everything else work without it.
+- For the U1 and Zmod export windows and the pressure advance **Auto** link: [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer. Without it the window still opens and writes the file, but the printer ignores the choices, and the window says so. Both syncs, the Kiln export window and everything else work without it.
 - Moonraker with a `[spoolman]` section. The plugin reaches Spoolman through Moonraker's `/server/spoolman/proxy`, unless you set a Spoolman server on the LaneTag tab (see [Spoolman server](#spoolman-server)).
 
 ## Install
@@ -34,7 +35,7 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 
 Then restart OrcaSlicer. Two tabs appear in the top bar, next to Device:
 
-- **LaneTag**: the selected printer and its address at the top, then Direct Sync, Plate presets Sync, the material map, pressure advance, Create missing presets and Filament ids for Spoolman.
+- **LaneTag**: the selected printer and its address at the top, then three groups: **Sync with the printer** (Sync and Map to Filament List, Sync Filament List from Printer, backup lanes), **Settings** (export window and export step, material map, pressure advance) and **Spoolman** (filament settings, Create missing presets, filament ids, Spoolman server).
 - **Spoolman**: Spoolman's own web interface. The address comes from the `[spoolman]` server setting of the printer's Moonraker, or from the Spoolman server setting when one is set.
 
 The plugin talks to the host in the selected printer preset's connection settings (`print_host`), so it follows whichever printer you select. A host without a port is tried on port 80 (Mainsail's or Fluidd's nginx) and then on 7125. Set the host in the printer preset's connection settings.
@@ -49,29 +50,16 @@ Under **Spoolman server** on the LaneTag tab you can type a Spoolman address ins
 
 The lanes and their spool ids still come from the printer's `lane_data`, so the ids must be spools in the Spoolman you set.
 
-## One Sync button
+## Sync and Map to Filament List (recommended)
 
-OrcaSlicer's own **Sync** can't pick your presets: it matches each lane's `filament_id` against built-in presets only, so it picks your preset's built-in parent (or Generic \<type\>). The plugin finishes the job right after it. Once OrcaSlicer's sync has selected its presets, every slot holding the built-in parent of the preset matching that lane's Spoolman spool, or a Generic preset, gets your preset. Your own presets, and built-in presets of another filament that you picked yourself, stay as they are.
+The sync to use most of the time. It reads what is loaded on the printer and maps it to the filaments already in your plate's list, so the plate keeps its filaments and colors. Leave both boxes under Sync Filament List from Printer unticked, so nothing replaces the slots. **Find lanes** in the **LaneTag** tab picks a lane for each slot, material first, then the closest color, and changes nothing. Change a pick in the table if you want another lane. Slots start unticked: tick **Apply** for each slot to change, or **Select all** next to the button. An unticked slot keeps its preset. **Apply presets, keep colors** then gives each ticked slot the preset of the spool in its lane, and that printer's pressure advance, and puts the plate's color back. A printer whose LaneTag for Klipper has `pa_override` on applies the Spoolman pressure advance itself at print time; then the slots get no pressure advance edit, because OrcaSlicer keeps only one unsaved filament edit and would ask to transfer or discard it at the next slot. Do it before slicing. At export, the printer's export window (Zmod Preprocess, Kiln IFS Tool Map, or the LaneTag export windows below) sends each tool to its lane.
 
-Selecting a preset resets that slot's color, and plugins can't set slot colors. **Click OrcaSlicer's Sync a second time** to get the lane colors back. From then on one click is enough, because OrcaSlicer's sync keeps a user preset that has the same filament id as the one it would pick.
+## Sync Filament List from Printer
 
-Turn this on with the first checkbox in the Direct Sync section of the **LaneTag** tab; it is off by default. **Direct Sync now** there works either way.
-
-## Auto apply
-
-Tick **Auto apply** in the Direct Sync section of the **LaneTag** tab and the plugin watches the printer for you. Every 10 seconds it reads the printer's `lane_data`. When a lane holds a different spool than before, that lane's slot gets the preset for the new spool, the same way **Direct Sync now** picks it. Other slots stay as they are.
-
-- The first check after OrcaSlicer starts, or after you tick the box, only notes which spools are loaded. Opening a project doesn't change its slots.
-- When you select a printer preset with another host, every lane is synced at the next check.
-- An emptied lane leaves its slot alone.
-- Lane colors: as with OrcaSlicer's Sync, selecting a preset resets the slot's color on builds without `set_slot_color`; click OrcaSlicer's Sync to get them back.
-
-Auto apply is off by default.
-
-## Direct Sync
+The simplest sync, like the AMS Sync button: it replaces your filament list with what the printer has loaded, each slot getting your preset for the Spoolman spool in that lane. It is harder to predict than [Sync and Map to Filament List](#sync-and-map-to-filament-list-recommended), and usually not what you want for a plate that is already set up: **it overwrites the slots and their colors**, so the colors in your print can change or swap, and the list can only hold as many filaments as the printer detects as loaded right now.
 
 1. Run OrcaSlicer's own filament sync first. It sets the number of slots. The printer must be connected: if the sync button does nothing, check that the printer's host includes Moonraker's port, for example `10.0.1.107:7125`.
-2. Click OrcaSlicer's **Sync**, or **Direct Sync now** in the **LaneTag** tab. Lane 0 goes to slot 1, lane 1 to slot 2, and so on. You need OrcaSlicer's sync again only when the number of lanes changes.
+2. Click OrcaSlicer's **Sync**, or **Sync filament list now** in the **LaneTag** tab. Lane 0 goes to slot 1, lane 1 to slot 2, and so on. You need OrcaSlicer's sync again only when the number of lanes changes.
 3. Selecting a preset gives the slot that preset's default color. Run OrcaSlicer's sync again with **Preferences → Filament sync mode** set to **Color only** to get the spools' colors back. OrcaSlicer builds whose plugin API has `set_slot_color` don't need this step: the plugin sets each slot to its lane's color itself.
 
 The preset for each spool is the first one that applies:
@@ -99,11 +87,26 @@ The selections are ordinary slot choices in the project, as if you had picked th
 
 ### Spool stock
 
-The **Left** column of the Direct Sync table shows each spool's remaining weight from Spoolman, and the percentage left when Spoolman knows the spool's full weight. Below the **Low spool warning** value at the top of the tab (10 % by default) it shows in red. Plate presets Sync shows the same percentage, also red when low, next to each lane's spool. **Edit** sets the grams left on that spool in Spoolman; type the weight and press Enter. Only the spool changes, never its filament.
+The **Left** column of the Sync Filament List from Printer table shows each spool's remaining weight from Spoolman, and the percentage left when Spoolman knows the spool's full weight. Below the **Low spool warning** value at the top of the tab (10 % by default) it shows in red. Sync and Map to Filament List shows the same percentage, also red when low, next to each lane's spool. **Edit** sets the grams left on that spool in Spoolman; type the weight and press Enter. Only the spool changes, never its filament.
 
-## Plate presets Sync
+### One Sync button
 
-Syncs presets but keeps the plate's colors. A plate that is already painted keeps its colors: untick both Direct Sync boxes, so nothing changes the slots. **Find lanes** in the **LaneTag** tab picks a lane for each slot, material first, then the closest color, and changes nothing. Change a pick in the table if you want another lane. Slots start unticked: tick **Apply** for each slot to change, or **Select all** next to the button. An unticked slot keeps its preset. **Apply presets, keep colors** then gives each ticked slot the preset of the spool in its lane, and that printer's pressure advance, and puts the plate's color back. A printer whose LaneTag for Klipper has `pa_override` on applies the Spoolman pressure advance itself at print time; then the slots get no pressure advance edit, because OrcaSlicer keeps only one unsaved filament edit and would ask to transfer or discard it at the next slot. Do it before slicing. At export, the printer's export window (Zmod Preprocess, Kiln IFS Tool Map, or the LaneTag export windows below) sends each tool to its lane.
+OrcaSlicer's own **Sync** can't pick your presets: it matches each lane's `filament_id` against built-in presets only, so it picks your preset's built-in parent (or Generic \<type\>). The plugin finishes the job right after it. Once OrcaSlicer's sync has selected its presets, every slot holding the built-in parent of the preset matching that lane's Spoolman spool, or a Generic preset, gets your preset. Your own presets, and built-in presets of another filament that you picked yourself, stay as they are.
+
+Selecting a preset resets that slot's color, and plugins can't set slot colors. **Click OrcaSlicer's Sync a second time** to get the lane colors back. From then on one click is enough, because OrcaSlicer's sync keeps a user preset that has the same filament id as the one it would pick.
+
+Turn this on with the first checkbox under Sync Filament List from Printer of the **LaneTag** tab; it is off by default. **Sync filament list now** there works either way.
+
+### Auto apply
+
+Tick **Auto apply** under Sync Filament List from Printer on the **LaneTag** tab and the plugin watches the printer for you. Every 10 seconds it reads the printer's `lane_data`. When a lane holds a different spool than before, that lane's slot gets the preset for the new spool, the same way **Sync filament list now** picks it. Other slots stay as they are.
+
+- The first check after OrcaSlicer starts, or after you tick the box, only notes which spools are loaded. Opening a project doesn't change its slots.
+- When you select a printer preset with another host, every lane is synced at the next check.
+- An emptied lane leaves its slot alone.
+- Lane colors: as with OrcaSlicer's Sync, selecting a preset resets the slot's color on builds without `set_slot_color`; click OrcaSlicer's Sync to get them back.
+
+Auto apply is off by default.
 
 ## Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS; any Klipper printer)
 
@@ -261,7 +264,7 @@ Keeps your filament tuning in Spoolman next to the spools: temperatures (nozzle 
 
 - Each setting is a Spoolman extra field named `orca_<Orca setting>`, for example `orca_pressure_advance`. The plugin creates the fields the first time it writes to Spoolman.
 - Nozzle temperature, smooth-plate bed temperature, density and diameter use Spoolman's own fields.
-- **One value per filament.** Every Spoolman filament that matches a preset (the same matching as Direct Sync) gets that preset's values.
+- **One value per filament.** Every Spoolman filament that matches a preset (the same matching as the syncs) gets that preset's values.
 - **Only what a preset sets itself travels.** A setting the preset inherits unchanged from its parent stays empty in Spoolman, and an empty Spoolman field never changes a preset. Spoolman's own temperature, density and diameter fields only go one way, Orca → Spoolman: they hold Spoolman's filament database values, which differ by color, so they never overwrite your tuning.
 - **An edit on one filament is enough.** For Spoolman → Orca, filaments that still hold the preset's value count as unchanged. If you change a value on one SUNLU PLA filament in Spoolman, that value goes into the SUNLU PLA preset. Only when filaments hold *different* new values is the setting listed as a disagreement and left alone.
 
@@ -275,9 +278,9 @@ In the **LaneTag** tab:
 
 The [lane status spec](https://github.com/prestonbrown/lane-status-spec) gives each lane a `filament_id`: an OrcaSlicer filament id such as `OFHmPYRy`, taken from the Spoolman filament's `orca_filament_id` extra field. OrcaSlicer's filament sync then selects the preset carrying that id instead of guessing from the material.
 
-**Find filament ids** matches every Spoolman filament to a preset the same way Direct Sync does, and shows the id that preset has. **Write selected to Spoolman** sets `orca_filament_id` on the checked filaments. If Spoolman doesn't have the extra field yet, the plugin creates it.
+**Find filament ids** matches every Spoolman filament to a preset the same way the syncs do, and shows the id that preset has. **Write selected to Spoolman** sets `orca_filament_id` on the checked filaments. If Spoolman doesn't have the extra field yet, the plugin creates it.
 
-- The id comes from the preset's built-in parent. Your own presets have no id of their own, and OrcaSlicer matches ids only against base presets. So the sync selects the parent, for example SUNLU PLA+ 2.0 for your "Sunlu HS PLA+ 2.0". Run **Direct Sync** afterwards to put your preset in. A slot that already has your preset keeps it.
+- The id comes from the preset's built-in parent. Your own presets have no id of their own, and OrcaSlicer matches ids only against base presets. So the sync selects the parent, for example SUNLU PLA+ 2.0 for your "Sunlu HS PLA+ 2.0". Run **Sync Filament List from Printer** afterwards to put your preset in. A slot that already has your preset keeps it.
 - Matching uses the presets of the printer selected in OrcaSlicer. A filament can hold only one id, so if your presets on two printers inherit different parents, the id written suits the printer selected when you write.
 - Bambu `GF…` ids and numbers are never written, as the spec asks.
 - An id belongs to a built-in profile, so many presets share one: everything based on Generic PLA has Generic PLA's `OFDSrzZ8`. A Generic id says no more than the material, which OrcaSlicer's sync already falls back to, so those rows are left unticked. Tick one by hand to write it anyway.
