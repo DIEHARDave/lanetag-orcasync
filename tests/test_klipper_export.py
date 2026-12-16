@@ -21,12 +21,14 @@ class KlipperMoonraker:
     """A Klipper printer: one toolhead (lane_data lane 1 or Moonraker's active spool) or AFC lanes."""
     url = "http://10.0.1.195:7125"
 
-    def __init__(self, lane=None, active=None, afc=False, extra_objects=(), macro=""):
+    def __init__(self, lane=None, active=None, afc=False, extra_objects=(), macro="", probe=None):
         self.macro = macro  # START_PRINT's text
-        self.lane, self.active, self.afc = lane, active, afc
+        self.lane, self.active, self.afc, self.probe = lane, active, afc, probe
         self.objects = ["gcode_macro START_PRINT", "gcode_macro TIMELAPSE_TAKE_FRAME"] + list(extra_objects)
         if afc:
             self.objects += ["AFC", "AFC_lane lane1", "AFC_lane lane2"]
+        if probe is not None:  # DeltaKit probe_guard.cfg present (1 = probe attached, 0 = not)
+            self.objects += ["gcode_macro _PROBE_CHECK"]
 
     def _request(self, path, body=None, missing=None):
         if path == "/printer/objects/list":
@@ -60,6 +62,8 @@ class KlipperMoonraker:
                 material, color, maps, spool = lanes[name.split(" ", 1)[1]]
                 status[name] = {"material": material, "color": color, "map": maps, "load": True,
                                 "unit": "Box_Turtle", "lane": 1, "spool_id": spool}
+            elif name == "gcode_macro _PROBE_CHECK":
+                status[name] = {"probe_installed": self.probe}
         return status
 
 
@@ -115,9 +119,9 @@ class KlipperExportTest(unittest.TestCase):
     LEVEL = "{% set level = params.LEVEL|default(1)|int %}\n"
     ADAPTIVE = "{% if params['ADAPTIVE']|default(0)|int %}\n"
 
-    def show(self, macro):
+    def show(self, macro, probe=None):
         seen = []
-        self.export(KlipperMoonraker(active=7, macro=macro),
+        self.export(KlipperMoonraker(active=7, macro=macro, probe=probe),
                     review=lambda job, refresh: seen.append(job) or ("cancel", ""))
         return seen[0]
 
@@ -128,6 +132,29 @@ class KlipperExportTest(unittest.TestCase):
         self.assertEqual((show["bed_level"], show["adaptive"]), (False, True))
         show = self.show("{% set x = params.BED_LEVEL %}{% set y = params.LEVELS %}")["show"]
         self.assertEqual((show["bed_level"], show["adaptive"]), (False, False))
+
+    def test_no_probe_hides_bed_level(self):
+        # the probe guard (_PROBE_CHECK) reports no Z probe: leveling and adaptive are hidden
+        show = self.show(self.LEVEL + self.ADAPTIVE, probe=0)["show"]
+        self.assertEqual((show["bed_level"], show["adaptive"]), (False, False))
+        # probe attached: the macro decides, as before
+        show = self.show(self.LEVEL + self.ADAPTIVE, probe=1)["show"]
+        self.assertTrue(show["bed_level"] and show["adaptive"])
+        # no guard on the printer at all: unchanged
+        show = self.show(self.LEVEL + self.ADAPTIVE)["show"]
+        self.assertTrue(show["bed_level"] and show["adaptive"])
+
+    def test_no_probe_strips_mesh_and_forces_off(self):
+        gcode = GCODE.replace("START_PRINT BED_TEMP=60 EXTRUDER_TEMP=220\n",
+                              "START_PRINT BED_TEMP=60 EXTRUDER_TEMP=220\nBED_MESH_CALIBRATE\n")
+        with open(self.path, "w", newline="") as handle:
+            handle.write(gcode)
+        ok, text, _ = self.export(KlipperMoonraker(active=7, macro=self.LEVEL, probe=0))
+        self.assertTrue(ok, text)
+        body = self.read()
+        self.assertNotIn("BED_MESH_CALIBRATE", body)  # the file's own probe line is stripped
+        self.assertIn("EXTRUDER_TEMP=220 LEVEL=0\n", body)  # and the start macro is told not to level
+        self.assertIn("bed mesh off", text)
 
     def test_level_and_adaptive_on_the_start_line(self):
         start = "START_PRINT BED_TEMP=60 EXTRUDER_TEMP=220"

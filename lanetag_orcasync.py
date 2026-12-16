@@ -3313,6 +3313,20 @@ def kiln_spool(moonraker, spool_id):
             normalize_color(fil.get("color_hex")), lane_stock(spool))
 
 
+def klipper_probe_present(moonraker, objects):
+    """True / False when the printer's probe guard reports a Z probe attached or not
+    (_PROBE_CHECK's probe_installed, from DeltaKit's probe_guard.cfg). None when the
+    printer has no such guard, so the file's own leveling choice stands unchanged."""
+    if "gcode_macro _PROBE_CHECK" not in objects:
+        return None
+    try:
+        macro = moonraker.query("gcode_macro _PROBE_CHECK").get("gcode_macro _PROBE_CHECK") or {}
+    except RuntimeError:
+        return None
+    value = macro.get("probe_installed")
+    return None if value is None else int(value) == 1
+
+
 def kiln_printer(moonraker, objects, platform="kiln"):
     """What the Kiln printer holds: {"afc", "lanes" (window lanes, numbered from 1), "names" (number -> AFC
     lane name), "ifs" (AFC lane name -> IFS slot), "maps" (AFC lane name -> [T<n>]), "multi", "extras"}.
@@ -3380,6 +3394,7 @@ def kiln_printer(moonraker, objects, platform="kiln"):
                         color=color or lane["color"])
     info["extras"] = kiln_extras(moonraker, objects)
     info["start_params"] = klipper_start_params(moonraker, objects) if platform == "klipper" else {}
+    info["probe_present"] = klipper_probe_present(moonraker, objects) if platform == "klipper" else None
     return info
 
 
@@ -3727,6 +3742,10 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
         reads = klipper_start(lines, info["start_params"])
         show = {"bed_level": "LEVEL" in reads or bool(klipper_mesh_lines(lines)), "adaptive": "ADAPTIVE" in reads,
                 "adaptive_printer": adaptive is None}
+        if info.get("probe_present") is False:  # no Z probe attached: hide leveling and force it off
+            show["bed_level"] = False
+            show["adaptive"] = False
+            choices["bed_level"] = False
     show["timelapse"] = extras["timelapse"] is not None
     lanes = [dict(lane) for lane in info["lanes"]]
     tools = plan_map(gcode_tools(lines), lanes)
@@ -3745,7 +3764,7 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
                            warn=True, mismatch="area")
     return add_backups({"title": title, "printer": moonraker.url, "printer_name": "Kiln" if kiln else "Klipper",
             "lane_word": "Head" if info.get("heads") else "Lane" if info["afc"] or not kiln else "Slot",
-            "auto_pa": False, "show": show,
+            "auto_pa": False, "show": show, "no_probe": (not kiln) and info.get("probe_present") is False,
             "timelapse_off": extras["timelapse"] is False, "thumbnail": gcode_thumbnail(lines),
             "tools": tools, "lanes": lanes, "choices": choices,
             "print_setup": True, "info": info}, backup_info(moonraker) if info["afc"] else None)
@@ -3836,7 +3855,12 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
             return False, "the printer's %ss don't match the file (on_mismatch %s): %s" % (
                 job["lane_word"].lower(), on_mismatch, "; ".join(problems)), None
     show = job["show"]
-    level = int(bool(choices["bed_level"])) if show["bed_level"] else None
+    if show["bed_level"]:
+        level = int(bool(choices["bed_level"]))
+    elif job.get("no_probe"):  # no Z probe attached: strip the mesh lines and pass LEVEL=0 to the start macro
+        level = 0
+    else:
+        level = None
     adaptive = int(choices["adaptive"]) if level != 0 and show["adaptive"] and choices["adaptive"] is not None else None
     timelapse = bool(choices["timelapse"]) if show["timelapse"] else None
     if platform == "kiln":
