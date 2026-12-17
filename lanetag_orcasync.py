@@ -3315,8 +3315,16 @@ def kiln_spool(moonraker, spool_id):
 
 def klipper_probe_present(moonraker, objects):
     """True / False when the printer's probe guard reports a Z probe attached or not
-    (_PROBE_CHECK's probe_installed, from DeltaKit's probe_guard.cfg). None when the
-    printer has no such guard, so the file's own leveling choice stands unchanged."""
+    (_PROBE_CHECK's probe_installed, from DeltaKit's probe_guard.cfg; or Kiln OS's _KILN_PROBE
+    enabled, the V400 build's guard). None when the printer has no such guard, so the file's own
+    leveling choice stands unchanged."""
+    if "gcode_macro _KILN_PROBE" in objects:
+        try:
+            macro = moonraker.query("gcode_macro _KILN_PROBE").get("gcode_macro _KILN_PROBE") or {}
+        except RuntimeError:
+            return None
+        value = macro.get("enabled")
+        return None if value is None else bool(value)
     if "gcode_macro _PROBE_CHECK" not in objects:
         return None
     try:
@@ -3684,6 +3692,9 @@ def klipper_head_lane(moonraker):
         if isinstance(active, int) and active > 0:
             lane["spool"] = active
     lane["loaded"] = bool(lane["spool"] or lane["material"])
+    # A toolhead with no reader and no active spool still has filament in it as far as anyone knows: the
+    # window lets it be picked ("spool not known") instead of showing it as an empty lane
+    lane["unknown"] = not lane["loaded"]
     return lane
 
 
@@ -4079,7 +4090,7 @@ function sw(c){const e=el('span','sw');if(c)e.style.background=c;return e;}
 function lane(n){return job.lanes.find(l=>l.lane===n);}
 function word(){return (job&&job.lane_word)||'Head';}
 function laneText(l){return (l.label||word()+' '+l.lane)+' · '+(l.loaded?(l.material||'type not set')+
- (l.spool_name?' · '+l.spool_name:''):'empty');}
+ (l.spool_name?' · '+l.spool_name:''):l.unknown?'spool not known':'empty');}
 function fit(want,have){const plain=s=>{s=(s||'').toUpperCase().trim();return s.replace(/(\s*\+|\s+PLUS)$/,'')||s;};
  want=plain(want);have=plain(have);
  const base=s=>s.split(/[-+ _]/)[0];if(!have)return 2;if(!want||want===have)return 0;
@@ -4107,7 +4118,7 @@ function render(){
   tool.append(sw(f.color),info);
   const pick=el('div','pick'),s=el('select');
   const none=el('option',null,'Choose...');none.value='';s.append(none);
-  for(const l of job.lanes){const o=el('option',null,laneText(l));o.value=String(l.lane);o.disabled=!l.loaded;s.append(o);}
+  for(const l of job.lanes){const o=el('option',null,laneText(l));o.value=String(l.lane);o.disabled=!l.loaded&&!l.unknown;s.append(o);}
   s.value=sel[t]?String(sel[t]):'';s.disabled=busy;
   s.onchange=()=>{sel[t]=s.value?Number(s.value):null;render();};
   const cur=sel[t]?lane(sel[t]):null;pick.append(sw(cur&&cur.color),s);
