@@ -4022,7 +4022,11 @@ def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=3
                                   height=min(900, 440 + (100 if job.get("backup") else 64) * len(job["tools"])), style=ui.WINDOW_MODAL,
                                   on_message=on_message, on_close=event.set)
         return handle, event, time.monotonic()
-    window, closed, opened = open_window()
+    try:  # OrcaSlicer's docs warn orca.host.ui can deadlock or fail from a pipeline step: map without it
+        window, closed, opened = open_window()
+    except Exception as error:
+        log_event("info", "export_window_failed", error=str(error))
+        return "auto", "the export window could not open (%s)" % error
     delays = list(reopen)
     try:
         while True:
@@ -4036,7 +4040,11 @@ def export_dialog(ui, job, refresh, cancelled=lambda: False, stall=20.0, first=3
             if not shown[0] and delays and time.monotonic() - opened > delays[0]:
                 log_event("info", "export_window_reopen", waited=round(delays.pop(0)))
                 window.close()
-                window, closed, opened = open_window()
+                try:
+                    window, closed, opened = open_window()
+                except Exception as error:
+                    log_event("info", "export_window_failed", error=str(error))
+                    return "auto", "the export window could not open (%s)" % error
                 continue
             if shown[0] and time.monotonic() - beat[0] > stall:
                 return "cancel", "the export window stopped responding"
@@ -8084,7 +8092,13 @@ if orca is not None:
                         return bool(ctx.cancelled())
                     except Exception:
                         return False
-                review = lambda job, refresh: export_dialog(ui, job, refresh, cancelled)  # noqa: E731
+                def window(job, refresh):
+                    try:
+                        return export_dialog(ui, job, refresh, cancelled)
+                    except Exception as error:  # a broken window never stops the export: automatic picks
+                        log_event("info", "export_window_failed", error=str(error))
+                        return "auto", "the export window failed (%s)" % error
+                review = window
             title = re.sub(r"(\.gcode)?(\.3mf)?$", "", os.path.basename(getattr(ctx, "output_name", "") or ctx.gcode_path),
                            flags=re.IGNORECASE)
             choices_key = EXPORT_KLIPPER_CHOICES_KEY if printer == "klipper" else EXPORT_CHOICES_KEY

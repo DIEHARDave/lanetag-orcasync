@@ -1447,6 +1447,18 @@ class ExportTest(unittest.TestCase):
                                             first=0.2)
         self.assertEqual(action, "auto")
 
+    def test_dialog_window_that_cannot_open_maps_automatically(self):
+        """create_window raising (OrcaSlicer's docs warn orca.host.ui can fail from a pipeline step): the
+        export goes on with the automatic picks instead of failing."""
+        class UI:
+            WINDOW_MODAL = 1
+
+            def create_window(self, **kwargs):
+                raise RuntimeError("no GUI")
+        action, reason = osp.export_dialog(UI(), {"tools": [], "printer_name": "Kiln"}, lambda: None)
+        self.assertEqual(action, "auto")
+        self.assertIn("no GUI", reason)
+
     def test_dialog_reopens_a_blank_window(self):
         """WebView2 sometimes never loads the page: the window is closed and opened again, and closing
         the blank one is not taken as a cancel."""
