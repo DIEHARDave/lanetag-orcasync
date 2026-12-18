@@ -2847,7 +2847,7 @@ def backup_text(backups, lanes, word):
 
 
 NO_BACKUPS = ("This printer doesn't take backup lanes from LaneTag: that needs full AFC (zmod_afc_full, KILN_AFC, "
-              "FLSUN_AFC, U1_AFC) and LaneTag for Klipper 0.13 or later with print setup on. Zmod, Kiln's IFS and "
+              "DeltaKit AFC, U1_AFC) and LaneTag for Klipper 0.13 or later with print setup on. Zmod, Kiln's IFS and "
               "the stock U1 pick a backup themselves: a loaded slot with the same type and color.")
 
 
