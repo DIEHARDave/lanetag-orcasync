@@ -4041,6 +4041,8 @@ background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10
 .sw{width:22px;height:22px;border-radius:50%;flex:none;border:1px solid var(--line);
 background:repeating-linear-gradient(45deg,var(--line) 0 3px,transparent 3px 6px)}
 .t{font-weight:600}.sub{color:var(--dim);font-size:12px}
+.lanes{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:6px;font-size:12px;color:var(--dim)}
+.lanes:empty{display:none}.chip{display:flex;gap:5px;align-items:center}.chip .sw{width:14px;height:14px}
 select{flex:1;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--bg);
 color:var(--fg);font:inherit}
 .bak{grid-column:2}.bak .lbl{color:var(--dim);font-size:12px;width:52px;flex:none}
@@ -4058,7 +4060,7 @@ font:inherit;cursor:pointer}
 button.primary{background:var(--accent);border-color:var(--accent);color:#fff;margin-left:auto}
 button:disabled{opacity:.5;cursor:default}
 </style></head><body>
-<header><img id="thumb" alt="" hidden><div><h1 id="title"></h1><div class="facts" id="facts"></div></div></header>
+<header><img id="thumb" alt="" hidden><div><h1 id="title"></h1><div class="facts" id="facts"></div><div class="lanes" id="lanes"></div></div></header>
 <main id="rows"></main>
 <footer>
 <div class="opts">
@@ -4089,8 +4091,32 @@ function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className
 function sw(c){const e=el('span','sw');if(c)e.style.background=c;return e;}
 function lane(n){return job.lanes.find(l=>l.lane===n);}
 function word(){return (job&&job.lane_word)||'Head';}
-function laneText(l){return (l.label||word()+' '+l.lane)+' · '+(l.loaded?(l.material||'type not set')+
+// A lane's color in words: the option list can't show a swatch everywhere (macOS draws it natively), and
+// with no Spoolman spool there is no spool name to carry it.
+const CNAMES=[['Black','000000'],['White','ffffff'],['Gray','808080'],['Silver','c0c0c0'],['Red','d62828'],
+ ['Dark Red','8b0000'],['Orange','ff8c00'],['Yellow','ffd700'],['Gold','c9a227'],['Olive','808000'],
+ ['Green','2e9e44'],['Lime','7cfc00'],['Dark Green','006400'],['Teal','008080'],['Cyan','00c8e0'],
+ ['Sky Blue','87ceeb'],['Blue','1e5fd8'],['Navy','000080'],['Purple','7b2a9c'],['Violet','a070e0'],
+ ['Magenta','e020c0'],['Pink','ffb6c8'],['Hot Pink','ff69b4'],['Brown','8b4513'],['Tan','d2b48c'],['Beige','efe0c0']];
+function rgb(c){const m=/^#?([0-9a-f]{6})/i.exec(c||'');if(!m)return null;const v=parseInt(m[1],16);
+ return [v>>16,(v>>8)&255,v&255];}
+function cname(c){const a=rgb(c);if(!a)return '';let best='',bd=1e9;
+ for(const [n,h] of CNAMES){const b=rgb(h),r=(a[0]+b[0])/2,dr=a[0]-b[0],dg=a[1]-b[1],db=a[2]-b[2];
+  const d=(2+r/256)*dr*dr+4*dg*dg+(2+(255-r)/256)*db*db;if(d<bd){bd=d;best=n;}}
+ return best;}
+function laneText(l){const cn=l.loaded&&!l.spool_name?cname(l.color):'';
+ return (l.label||word()+' '+l.lane)+' · '+(l.loaded?(l.material||'type not set')+(cn?' · '+cn:'')+
  (l.spool_name?' · '+l.spool_name:''):l.unknown?'spool not known':'empty');}
+// An option in the lane's color where the web view draws options itself (Windows, Linux).
+function laneOpt(l,disabled){const o=el('option',null,laneText(l));o.value=String(l.lane);o.disabled=disabled;
+ const a=l.loaded&&rgb(l.color);if(a){o.style.background=l.color;
+  o.style.color=(a[0]*299+a[1]*587+a[2]*114)/1000>150?'#000':'#fff';}
+ return o;}
+// The loaded lanes and their colors under the title, so they show without opening a list.
+function laneChips(){const box=$('lanes');box.replaceChildren();
+ for(const l of job.lanes){if(!l.loaded)continue;const c=el('span','chip');
+  c.append(sw(l.color),el('span',null,(l.label||word()+' '+l.lane)+' '+(l.material||'')+
+   (cname(l.color)?' '+cname(l.color):'')));box.append(c);}}
 function fit(want,have){const plain=s=>{s=(s||'').toUpperCase().trim();return s.replace(/(\s*\+|\s+PLUS)$/,'')||s;};
  want=plain(want);have=plain(have);
  const base=s=>s.split(/[-+ _]/)[0];if(!have)return 2;if(!want||want===have)return 0;
@@ -4108,6 +4134,7 @@ function render(){
  $('title').textContent=job.title;
  $('facts').textContent=job.tools.length+' tool'+(job.tools.length>1?'s':'')+' → '+(job.printer_name||'Snapmaker U1')+' '+job.printer;
  if(job.thumbnail){$('thumb').src=job.thumbnail;$('thumb').hidden=false;}
+ laneChips();
  const rows=$('rows');rows.replaceChildren();
  const count={};for(const t in sel)if(sel[t])count[sel[t]]=(count[sel[t]]||0)+1;
  let ok=true;
@@ -4118,7 +4145,7 @@ function render(){
   tool.append(sw(f.color),info);
   const pick=el('div','pick'),s=el('select');
   const none=el('option',null,'Choose...');none.value='';s.append(none);
-  for(const l of job.lanes){const o=el('option',null,laneText(l));o.value=String(l.lane);o.disabled=!l.loaded&&!l.unknown;s.append(o);}
+  for(const l of job.lanes)s.append(laneOpt(l,!l.loaded&&!l.unknown));
   s.value=sel[t]?String(sel[t]):'';s.disabled=busy;
   s.onchange=()=>{sel[t]=s.value?Number(s.value):null;render();};
   const cur=sel[t]?lane(sel[t]):null;pick.append(sw(cur&&cur.color),s);
@@ -4131,7 +4158,7 @@ function render(){
     ' runs out, AFC carries on from the backup. Backups are cleared when the print ends.';
    const no=el('option',null,'No backup');no.value='';b.append(no);
    for(const l of job.lanes){if(l.lane===cur.lane||!l.afc)continue;
-    const o=el('option',null,laneText(l));o.value=String(l.lane);o.disabled=!l.loaded;b.append(o);}
+    b.append(laneOpt(l,!l.loaded));}
    b.value=bak[t]?String(bak[t]):'';b.disabled=busy;
    b.onchange=()=>{bak[t]=b.value?Number(b.value):null;touched[t]=true;render();};
    bkRow.append(el('span','lbl','Backup'),sw(bk&&bk.color),b);}
