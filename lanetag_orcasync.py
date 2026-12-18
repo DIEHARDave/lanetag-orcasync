@@ -2223,6 +2223,12 @@ def base_material(name):
     return name
 
 
+def clean_text(text):
+    """Printer text that may end up in a G-code comment: control characters (a line break would start a live
+    G-code line) become spaces."""
+    return " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", str(text or "")).split())
+
+
 def plain_material(name):
     """A material without its "+": PLA+ is PLA, PETG+ is PETG (makers' "plus" grades print the same)."""
     name = (name or "").strip().upper()
@@ -2230,20 +2236,20 @@ def plain_material(name):
 
 
 def fit_family(name):
-    """The family a lane may stand in for: the base material (PLA-HF and PLA Matte are PLA), but a fiber-filled
-    material keeps its fill (PLA-CF and PLA CF are PLA-CF, never plain PLA) and any silk is SILK."""
-    parts = [x for x in re.split(r"[-+ _]", plain_material(name)) if x]
-    if not parts:
+    """The family a lane may stand in for: the base material (PLA-HF, PLA Matte and PLA Silk are PLA), but a
+    fiber-filled material keeps its fill (PLA-CF and PLA CF are PLA-CF, never plain PLA). Silk is its base
+    material, PLA when none is named (OrcaSlicer's silk PLA profiles have filament_type PLA)."""
+    names = [x for x in re.split(r"[-+ _]", plain_material(name)) if x]
+    if not names:
         return ""
-    if "SILK" in parts:
-        return "SILK"
+    parts = [x for x in names if x != "SILK"] or ["PLA"]
     filled = [x for x in parts[1:] if x in ("CF", "GF")]
     return parts[0] + ("-" + filled[0] if filled else "")
 
 
 def material_fit(want, have):
-    """0 same material (PLA and PLA+ count as the same), 1 same family (fit_family: -CF, -GF and silk only
-    match their own kind), 2 lane material unknown, 3 different."""
+    """0 same material (PLA and PLA+ count as the same), 1 same family (fit_family: silk is PLA; -CF and -GF
+    only match their own kind), 2 lane material unknown, 3 different."""
     want, have = plain_material(want), plain_material(have)
     if not have:
         return 2
@@ -2782,11 +2788,14 @@ def backup_info(moonraker):
     pa = status.get("pressure_advance") or {}
     if not backup.get("available") or not pa.get("print_setup_enabled", pa.get("print_setup")):
         return None
-    lanes = [lane for lane in backup.get("lanes") or [] if isinstance(lane, dict) and lane.get("name")]
+    # names go into "; lanetag_runout": only plain lane names
+    lanes = [lane for lane in backup.get("lanes") or [] if isinstance(lane, dict)
+             and isinstance(lane.get("name"), str) and AFC_LANE_NAME.match(lane["name"])]
     if not lanes:
         return None
     return {"names": [lane["name"] for lane in lanes],
-            "current": {lane["name"]: lane.get("runout") or None for lane in lanes}}
+            "current": {lane["name"]: lane.get("runout") if isinstance(lane.get("runout"), str)
+                        and AFC_LANE_NAME.match(lane["runout"]) else None for lane in lanes}}
 
 
 def add_backups(job, info):
@@ -3105,14 +3114,17 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
 # Kiln export (Kiln OS: Flashforge AD5X with the IFS, and KILN_AFC). Ported from the Kiln IFS Tool Map plugin
 # (kiln-orca, GPLv3: Kiln OS / djvalic, AFC lanes and print options by DIEHARDave). Kiln needs nothing on the
 # printer for it: the file itself carries the map, as Kiln IFS Tool Map writes it:
-#   IFS_MAP_TOOL TOOL=<t> SLOT=<s>            Kiln's own IFS (tools T0-T3)
+#   IFS_MAP_TOOL TOOL=<t> SLOT=<s>            Kiln's own IFS (T0-T3, or T0-T15 with a splitter: ifs.channel_count)
 #   SET_MAP LANE=<lane> MAP=T<t>              AFC (KILN_AFC); AFC_ADD_MAPPING for a tool AFC lacks; an
 #                                             IFS_MAP_TOOL line first for a lane of an IFS unit
 # plus LEVEL= / ADAPTIVE= on the PRINT_START line (bed mesh, mesh area) and TIMELAPSE_TAKE_FRAME at each
-# layer change. A file using T4+ has those tools renumbered onto free T0-T3 (Kiln's PRINT_START loads the
-# first tool through its IFS tool map, T0-T3, with or without AFC); with AFC, tools that don't fit stay T4+.
+# layer change. A file using tools beyond the IFS's slots has those renumbered onto free ones (Kiln's PRINT_START
+# loads the first tool through its IFS tool map, with or without AFC); with AFC, tools that don't fit stay.
 
-KILN_TOOLS = (0, 1, 2, 3)
+KILN_TOOLS = (0, 1, 2, 3)  # one IFS; Kiln OS v1.3.0-rc7 and later report more through a splitter
+KILN_MAX_SLOTS = 16
+# AFC lane names go into G-code commands (SET_MAP LANE=...) and "; lanetag_runout": nothing else counts
+AFC_LANE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
 KILN_MARK = "; lanetag-kiln"
 KLIPPER_MARK = "; lanetag-klipper"  # LaneTag Klipper export (AFC lanes on any other Klipper printer)
 KILN_MARKS = (KILN_MARK, KLIPPER_MARK, "; kiln-orca")  # an earlier Kiln IFS Tool Map block is replaced too
@@ -3124,6 +3136,16 @@ KILN_FRAME_LINE = re.compile(r"^\s*TIMELAPSE_TAKE_FRAME\b", re.IGNORECASE)
 # KILN_Z_MODE: what Kiln's PRINT_START does about Z without LEVEL= (only mesh meshes). LEVEL=1 meshes and
 # LEVEL=0 probes the centre whatever the mode, so the bed leveling box writes LEVEL= only to differ from it.
 KILN_Z_MODES = ("mesh", "auto", "stock", "none")
+
+
+def kiln_channel_count(status):
+    """The Kiln IFS's slot count: ifs.channel_count (or ifs_materials.channel_count), 4 when missing (older Kiln
+    OS) or out of range."""
+    for obj in ("ifs", "ifs_materials"):
+        value = (status.get(obj) or {}).get("channel_count")
+        if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= KILN_MAX_SLOTS:
+            return value
+    return len(KILN_TOOLS)
 
 
 def kiln_target(moonraker):
@@ -3167,10 +3189,11 @@ def kiln_first_tool(lines):
 
 
 def kiln_renumber_tools(lines, tools, keep=KILN_TOOLS, afc=False):
-    """Move tools above T3 onto free numbers T0-T3. Kiln's own IFS (no AFC) knows T0-T3 only, and Kiln's
-    PRINT_START loads the first tool through its IFS tool map (T0-T3) even when AFC runs, where an unknown
-    T5 becomes IFS_SWAP CHANNEL=6. afc: AFC takes the tool changes, so when the file uses more tools than
-    T0-T3 has room for, the first tool is moved first and the rest stay above T3 for AFC.
+    """Move tools outside keep (the IFS's tools: T0-T3 on one IFS, T0..T(n-1) with n slots through a splitter)
+    onto free numbers in it. Kiln's own IFS (no AFC) knows those tools only, and Kiln's PRINT_START loads the
+    first tool through its IFS tool map even when AFC runs, where an unknown T5 becomes IFS_SWAP CHANNEL=6.
+    afc: AFC takes the tool changes, so when the file uses more tools than keep has room for, the first tool
+    is moved first and the rest stay outside keep for AFC.
     Returns (lines, {old: new}); LookupError when the tools don't fit. Rewrites T<n> commands,
     PRINT_START/START_PRINT TOOL=, and swaps the entries of every per-filament config list."""
     high = [t for t in tools if t not in keep]
@@ -3188,7 +3211,7 @@ def kiln_renumber_tools(lines, tools, keep=KILN_TOOLS, afc=False):
                                   "the first tool from T%d-T%d only" % (first, keep[0], keep[-1], keep[0], keep[-1]))
             high = [first] + [t for t in high if t != first]
     ren = dict(zip(high, free))
-    if not ren:  # AFC with T0-T3 all used: the higher tools stay for AFC
+    if not ren:  # AFC with keep all used: the higher tools stay for AFC
         return lines, {}
     nfil = len(kiln_config_list(lines, "filament_colour"))
     tcmd = re.compile(r"^(\s*T)([0-9]+)\b")
@@ -3371,11 +3394,13 @@ def kiln_printer(moonraker, objects, platform="kiln"):
     lane name), "ifs" (AFC lane name -> IFS slot), "maps" (AFC lane name -> [T<n>]), "multi", "extras"}.
     platform "klipper" (any other Klipper printer): AFC lanes, else its one toolhead's spool (lane_data
     lane 1, else Moonraker's active spool)."""
-    info = {"afc": False, "lanes": [], "names": {}, "ifs": {}, "maps": {}, "multi": False, "heads": []}
+    info = {"afc": False, "lanes": [], "names": {}, "ifs": {}, "maps": {}, "multi": False, "heads": [],
+            "count": len(KILN_TOOLS)}
     spools = {}
     if "AFC" in objects:
         afc = moonraker.query("AFC").get("AFC") or {}
-        names = list(afc.get("lanes") or [])
+        # Lane names go into SET_MAP LANE=...: a lane whose name isn't a plain name is left out
+        names = [name for name in afc.get("lanes") or [] if isinstance(name, str) and AFC_LANE_NAME.match(name)]
         if names:
             info.update(afc=True, multi=bool(afc.get("multiple_tool_mapping")))
             want = {}
@@ -3393,7 +3418,7 @@ def kiln_printer(moonraker, objects, platform="kiln"):
                 if str(ln.get("unit") or "").upper().startswith("IFS") and isinstance(ln.get("lane"), int):
                     info["ifs"][name] = ln["lane"]
                 spool = ln.get("spool_id")
-                info["lanes"].append({"lane": n, "name": name, "material": ln.get("material") or "",
+                info["lanes"].append({"lane": n, "name": name, "material": clean_text(ln.get("material")),
                                       "color": normalize_color(ln.get("color")),
                                       "loaded": bool(ln.get("load") or ln.get("tool_loaded")),
                                       "spool": spool if isinstance(spool, int) and spool > 0 else None,
@@ -3407,6 +3432,7 @@ def kiln_printer(moonraker, objects, platform="kiln"):
             info["lanes"].append(klipper_head_lane(moonraker))
     elif not info["afc"]:
         status = moonraker.query("ifs_materials", "ifs")
+        info["count"] = kiln_channel_count(status)
         slots = (status.get("ifs_materials") or {}).get("slots") or {}
         ifs = status.get("ifs") or {}
         present = None
@@ -3418,14 +3444,19 @@ def kiln_printer(moonraker, objects, platform="kiln"):
                     spools[number] = spool_id
         except RuntimeError:
             pass
-        for n in (1, 2, 3, 4):
+        for n in range(1, info["count"] + 1):
             slot = slots.get(str(n)) or slots.get(n) or {}
             spool = slot.get("spool_id")
             spool = spool if isinstance(spool, int) and spool > 0 else spools.get(n)
-            info["lanes"].append({"lane": n, "name": "slot %d" % n, "material": slot.get("type") or "",
+            info["lanes"].append({"lane": n, "name": "slot %d" % n, "material": clean_text(slot.get("type")),
                                   "color": normalize_color(slot.get("color")),
                                   "loaded": (n in present) if present is not None else bool(slot.get("type")),
                                   "spool": spool, "spool_name": ""})
+    if info["afc"] and platform == "kiln":  # Kiln's IFS tool map (PRINT_START's first tool) runs next to AFC
+        try:
+            info["count"] = kiln_channel_count(moonraker.query("ifs"))
+        except RuntimeError:
+            pass
     for lane in info["lanes"]:
         if lane["spool"]:
             name, material, color, stock = kiln_spool(moonraker, lane["spool"])
@@ -3744,7 +3775,9 @@ def klipper_target(moonraker):
 def kiln_extras(moonraker, objects):
     """{"mesh", "adaptive": PRINT_START's mesh_every_print / adaptive_mesh (None: no PRINT_START macro),
     "z_mode": KILN_Z_MODE's mode (mesh, auto, stock or none; None on a Kiln without it),
-    "timelapse": None without the timelapse plugin, else Moonraker's timelapse "enabled" setting}."""
+    "timelapse": None without the timelapse plugin, else {"enabled": Moonraker's timelapse "enabled" setting,
+    "mode": "layermacro" or "hyperlapse"}}. The plugin is found by /machine/timelapse/settings, not by the
+    TIMELAPSE_TAKE_FRAME macro: Kiln's zmod-compat defines an empty one."""
     extras = {"mesh": None, "adaptive": None, "z_mode": None, "timelapse": None}
     if "gcode_macro KILN_Z_MODE" in objects:
         try:
@@ -3760,12 +3793,13 @@ def kiln_extras(moonraker, objects):
             extras["adaptive"] = int(ps.get("adaptive_mesh", 1) or 0)
         except (RuntimeError, TypeError, ValueError):
             pass
-    if "gcode_macro TIMELAPSE_TAKE_FRAME" in objects:
-        try:
-            extras["timelapse"] = bool((moonraker._request("/machine/timelapse/settings").get("result")
-                                        or {}).get("enabled"))
-        except RuntimeError:
-            extras["timelapse"] = False
+    try:
+        settings = moonraker._request("/machine/timelapse/settings").get("result")
+    except RuntimeError:
+        settings = None  # no timelapse plugin
+    if isinstance(settings, dict):
+        extras["timelapse"] = {"enabled": bool(settings.get("enabled")),
+                               "mode": str(settings.get("mode") or "layermacro").lower()}
     return extras
 
 
@@ -3803,6 +3837,9 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
             show["adaptive"] = False
             choices["bed_level"] = False
     show["timelapse"] = extras["timelapse"] is not None
+    # The timelapse box starts as the file is (its own frame lines), not as the last choice
+    choices["timelapse"] = bool(frames)
+    timelapse = extras["timelapse"] or {}
     lanes = [dict(lane) for lane in info["lanes"]]
     tools = plan_map(gcode_tools(lines), lanes)
     if info.get("heads"):  # heads that can't reach all of a tool's moves (the M1D's T0 vs T1-T6)
@@ -3823,7 +3860,9 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
             "auto_pa": False, "show": show, "no_probe": (not kiln) and info.get("probe_present") is False,
             "level_rule": rule, "level_note": ("Printer's Z mode: %s" % rule["z_mode"]) if rule and rule["z_mode"]
             else "",
-            "timelapse_off": extras["timelapse"] is False, "thumbnail": gcode_thumbnail(lines),
+            "timelapse_off": timelapse.get("enabled") is False, "timelapse_start": bool(frames),
+            "timelapse_note": "hyperlapse mode: frames on a timer, layer frames ignored"
+            if timelapse.get("mode") == "hyperlapse" else "", "thumbnail": gcode_thumbnail(lines),
             "tools": tools, "lanes": lanes, "choices": choices,
             "print_setup": True, "info": info}, backup_info(moonraker) if info["afc"] else None)
 
@@ -3855,7 +3894,7 @@ def kiln_map_lines(picks, tools, info):
             continue
         taken.setdefault(name, tool)
         # Kiln's tool map first: KILN_AFC copies a change of it into AFC, so both have to agree.
-        if name in info["ifs"] and tool in KILN_TOOLS:
+        if name in info["ifs"] and tool < info.get("count", len(KILN_TOOLS)):
             out.append("IFS_MAP_TOOL TOOL=%d SLOT=%d\n" % (tool, info["ifs"][name]))
         if tcmd in current:
             out.append("SET_MAP LANE=%s MAP=%s\n" % (name, tcmd))
@@ -3871,14 +3910,15 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     if use_afc == "never":
         objects = [name for name in objects if name != "AFC" and not name.startswith("AFC_")]
     with open(path, "r", encoding="utf-8", errors="replace", newline="") as handle:
-        lines = kiln_strip_previous(handle.readlines())
+        original = handle.readlines()
+    lines = kiln_strip_previous(original)
     title = title or os.path.basename(path)
     info = kiln_printer(moonraker, objects, platform)
     renamed = {}
     if platform == "kiln":
         tools = [t["tool"] for t in gcode_tools(lines)]
         try:
-            lines, renamed = kiln_renumber_tools(lines, tools, afc=info["afc"])
+            lines, renamed = kiln_renumber_tools(lines, tools, keep=tuple(range(info["count"])), afc=info["afc"])
         except LookupError as error:
             return False, str(error), None
     job = kiln_job(moonraker, info, lines, title, choices, platform)
@@ -3929,7 +3969,10 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     if not (rule and show["bed_level"]):
         adaptive = (int(choices["adaptive"]) if level != 0 and show["adaptive"] and choices["adaptive"] is not None
                     else None)
+    # Only a changed box: the file's own frame lines stay otherwise
     timelapse = bool(choices["timelapse"]) if show["timelapse"] else None
+    if timelapse == job.get("timelapse_start"):
+        timelapse = None
     if platform == "kiln":
         lines = kiln_apply_options(lines, level, timelapse, adaptive)
     else:
@@ -3996,6 +4039,8 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
         else:
             head = job["lanes"][0] if job["lanes"] else {}
             text = "one toolhead: %s" % (head.get("spool_name") or head.get("material") or "spool not known, not checked")
+    if action == "skip" and lines == kiln_strip_previous(original):  # nothing changed: the file as it was
+        return True, "map skipped: file unchanged", answer
     with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.writelines(lines)
     log_event("info", "export", host=moonraker.url, printer=platform, map=text, notes=notes, action=action)
@@ -4139,7 +4184,7 @@ button:disabled{opacity:.5;cursor:default}
 <option value="" id="adaptive_printer" hidden>Printer's setting</option>
 <option value="0">Full bed</option>
 <option value="1">Adaptive</option></select></label>
-<label class="opt" id="timelapse_opt"><input type="checkbox" id="timelapse"> Timelapse</label>
+<label class="opt" id="timelapse_opt"><input type="checkbox" id="timelapse"> Timelapse <span class="sub" id="timelapse_note"></span></label>
 <label class="opt" id="auto_pa_opt">Auto PA <select id="auto_pa">
 <option value="missing">Only spools with no stored PA</option>
 <option value="always">Every used head</option>
@@ -4260,6 +4305,7 @@ function render(){
    'Pick a '+word().toLowerCase()+' for every tool first.';}
  const sh=job.show||{};$('auto_pa_opt').hidden=job.auto_pa===false;
  $('bed_level_opt').hidden=sh.bed_level===false;$('bed_level_note').textContent=job.level_note||'';$('timelapse_opt').hidden=sh.timelapse===false;
+ $('timelapse_note').textContent=job.timelapse_note||'';
  $('adaptive_opt').hidden=!sh.adaptive||(sh.bed_level!==false&&!$('bed_level').checked);
  $('adaptive_printer').hidden=$('adaptive_printer').disabled=!sh.adaptive_printer;
  if(!busy&&job.timelapse_off&&$('timelapse').checked&&sh.timelapse!==false){$('status').className='bad';

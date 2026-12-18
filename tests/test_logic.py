@@ -931,12 +931,15 @@ class MapPlateTest(unittest.TestCase):
 
     def test_material_fit(self):
         self.assertEqual(osp.material_fit("PLA", "PLA"), 0)
-        self.assertEqual(osp.material_fit("PLA", "PLA-CF"), 3)  # -CF, -GF and silk only match their own kind
+        self.assertEqual(osp.material_fit("PLA", "PLA-CF"), 3)  # -CF and -GF only match their own kind
         self.assertEqual(osp.material_fit("PLA-CF", "PLA CF"), 1)
         self.assertEqual(osp.material_fit("PETG-CF", "PETG"), 3)
         self.assertEqual(osp.material_fit("ABS-GF", "ABS"), 3)
-        self.assertEqual(osp.material_fit("PLA", "PLA Silk"), 3)
+        self.assertEqual(osp.material_fit("PLA", "PLA Silk"), 1)  # silk is PLA (Orca's silk PLA: type PLA)
         self.assertEqual(osp.material_fit("SILK", "PLA-SILK"), 1)
+        self.assertEqual(osp.material_fit("PLA", "SILK"), 1)
+        self.assertEqual(osp.material_fit("SILK", "PLA-CF"), 3)
+        self.assertEqual(osp.fit_family("PETG Silk"), "PETG")
         self.assertEqual(osp.material_fit("PLA", "PLA Matte"), 1)
         self.assertEqual(osp.material_fit("PLA", ""), 2)
         self.assertEqual(osp.material_fit("PLA", "PETG"), 3)

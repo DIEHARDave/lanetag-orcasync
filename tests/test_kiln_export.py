@@ -21,19 +21,24 @@ class KilnMoonraker:
     """Kiln OS with its own IFS (afc=False) or KILN_AFC over the IFS (afc=True)."""
     url = "http://10.0.1.179:7125"
 
-    def __init__(self, afc=False, multi=True, timelapse=True, z_mode=None):
+    def __init__(self, afc=False, multi=True, timelapse=True, z_mode=None, channels=None, lane_names=None,
+                 timelapse_mode="layermacro"):
         self.afc, self.multi, self.timelapse, self.z_mode = afc, multi, timelapse, z_mode
+        self.channels, self.timelapse_mode = channels, timelapse_mode
+        self.lane_names = lane_names or ["lane1", "lane2", "lane3", "lane4"]
         self.objects = ["ifs_materials", "ifs", "gcode_macro PRINT_START", "gcode_macro TIMELAPSE_TAKE_FRAME"]
         if z_mode:
             self.objects.append("gcode_macro KILN_Z_MODE")
         if afc:
-            self.objects += ["AFC", "AFC_lane lane1", "AFC_lane lane2", "AFC_lane lane3", "AFC_lane lane4"]
+            self.objects += ["AFC"] + ["AFC_lane " + name for name in self.lane_names]
 
     def _request(self, path, body=None, missing=None):
         if path == "/printer/objects/list":
             return {"result": {"objects": self.objects}}
         if path == "/machine/timelapse/settings":
-            return {"result": {"enabled": self.timelapse}}
+            if self.timelapse is None:  # no timelapse plugin (zmod-compat's empty macro may still exist)
+                raise RuntimeError("404")
+            return {"result": {"enabled": self.timelapse, "mode": self.timelapse_mode}}
         raise RuntimeError("unexpected " + path)
 
     def lane_data(self):
@@ -46,21 +51,28 @@ class KilnMoonraker:
     def query(self, *objects):
         slots = {"1": {"type": "PETG", "color": "#FFFFFF"}, "2": {"type": "PLA", "color": "#000000"},
                  "3": {"type": "PLA", "color": "#D01010", "spool_id": 7}, "4": {"type": "", "color": ""}}
-        lanes = {"lane1": ("PETG", "#FFFFFF", ["T0"]), "lane2": ("PLA", "#000000", ["T1"]),
-                 "lane3": ("PLA", "#D01010", ["T2"]), "lane4": ("", "", ["T3"])}
+        if self.channels:
+            slots.update({"6": {"type": "PETG \nM112", "color": "#00FF00"}, "9": {"type": "PLA", "color": "#0000FF"}})
+        lanes = dict(zip(self.lane_names, [("PETG\nM112", "#FFFFFF", ["T0"]), ("PLA", "#000000", ["T1"]),
+                                           ("PLA", "#D01010", ["T2"]), ("", "", ["T3"])]))
+        if self.lane_names[0] == "lane1":
+            lanes["lane1"] = ("PETG", "#FFFFFF", ["T0"])
         status = {}
         for name in objects:
             if name == "ifs_materials":
                 status[name] = {"slots": slots}
             elif name == "ifs":
-                status[name] = {"connected": True, "loaded_channels": [1, 2, 3]}
+                status[name] = {"connected": True, "loaded_channels": [1, 2, 3] + ([6] if self.channels else [])}
+                if self.channels:
+                    status[name]["channel_count"] = self.channels
             elif name == "AFC":
                 status[name] = {"lanes": list(lanes), "multiple_tool_mapping": self.multi}
             elif name.startswith("AFC_lane "):
                 lane = name.split(" ", 1)[1]
                 material, color, maps = lanes[lane]
                 status[name] = {"material": material, "color": color, "map": maps, "load": bool(material),
-                                "unit": "IFS", "lane": int(lane[-1]), "spool_id": 7 if lane == "lane3" else None}
+                                "unit": "IFS", "lane": self.lane_names.index(lane) + 1,
+                                "spool_id": 7 if lane == "lane3" else None}
             elif name == "gcode_macro PRINT_START":
                 status[name] = {"mesh_every_print": 1, "adaptive_mesh": 1}
             elif name == "gcode_macro KILN_Z_MODE" and self.z_mode:
@@ -103,6 +115,13 @@ class KilnExportTest(unittest.TestCase):
         ok, text, answer = self.export(KilnMoonraker(), {"bed_level": False, "timelapse": True})
         self.assertTrue(ok, text)
         body = self.read()
+        # No window: the timelapse box is as the file starts it (no frames), not the remembered choice
+        self.assertEqual(body.count("TIMELAPSE_TAKE_FRAME"), 0)
+        self.export(KilnMoonraker(), review=lambda job, refresh: ("skip", {"choices": {"timelapse": True}}))
+        self.assertEqual(self.read().count("TIMELAPSE_TAKE_FRAME"), 2)
+        ok, text, answer = self.export(KilnMoonraker(), {"bed_level": False, "timelapse": False})
+        self.assertTrue(ok, text)
+        body = self.read()
         # T0 red PLA -> slot 3 (Spoolman spool 7), T1 white PETG -> slot 1
         self.assertIn("IFS_MAP_TOOL TOOL=0 SLOT=3\nIFS_MAP_TOOL TOOL=1 SLOT=1\n", body)
         self.assertTrue(body.splitlines()[1].startswith("; lanetag-kiln start (IFS slot map"))
@@ -112,12 +131,56 @@ class KilnExportTest(unittest.TestCase):
         self.assertIn("PRINT_START BED=60 EXTRUDER=220 TOOL=0 LEVEL=1\n", body)
         self.assertEqual(body.count("TIMELAPSE_TAKE_FRAME"), 2)
         self.assertIn("T0->slot 3", text)
-        # again: one block, frames not doubled
+        # again: one block, the file's frames kept (box untouched), not doubled
         self.export(KilnMoonraker(), {"bed_level": True, "timelapse": False, "adaptive": False})
         body = self.read()
         self.assertEqual(body.count("; lanetag-kiln start"), 1)
-        self.assertEqual(body.count("TIMELAPSE_TAKE_FRAME"), 0)
-        self.assertIn("PRINT_START BED=60 EXTRUDER=220 TOOL=0 LEVEL=1\n", body)
+        self.assertEqual(body.count("TIMELAPSE_TAKE_FRAME"), 2)
+        self.export(KilnMoonraker(), review=lambda job, refresh: ("skip", {"choices": {"timelapse": False}}))
+        self.assertEqual(self.read().count("TIMELAPSE_TAKE_FRAME"), 0)
+        self.assertIn("PRINT_START BED=60 EXTRUDER=220 TOOL=0 LEVEL=1\n", self.read())
+
+    def test_splitter_slots(self):
+        # Kiln OS v1.3.0-rc7: two IFS through a splitter report 8 slots
+        gcode = GCODE.replace("T1\nG1 X2\n", "T1\nG1 X2\nT5\nG1 X3\n").replace(
+            "4.20, 1.30, 0.00, 0.00", "4.20, 1.30, 0.00, 0.00, 0.00, 2.00").replace(
+            "#D01010;#FFFFFF;#00FF00;#000000", "#D01010;#FFFFFF;#00FF00;#000000;#000000;#00FF00").replace(
+            "PLA;PETG;PLA;PLA", "PLA;PETG;PLA;PLA;PLA;PETG")
+        self.write(gcode)
+        ok, text, _ = self.export(KilnMoonraker(channels=8))
+        self.assertTrue(ok, text)
+        body = self.read()
+        self.assertIn("IFS_MAP_TOOL TOOL=5 SLOT=6\n", body)  # T5 stays T5, slot 6 (control chars cleaned)
+        self.assertIn("\nT5\n", body)
+        self.assertNotIn("renumbered", text)
+        info = osp.kiln_printer(KilnMoonraker(channels=8), KilnMoonraker(channels=8).objects)
+        self.assertEqual((info["count"], len(info["lanes"]), info["lanes"][5]["material"]), (8, 8, "PETG M112"))
+        self.assertEqual(osp.kiln_channel_count({"ifs": {}}), 4)
+        self.assertEqual(osp.kiln_channel_count({"ifs_materials": {"channel_count": 12}}), 12)
+        self.assertEqual(osp.kiln_channel_count({"ifs": {"channel_count": 99}}), 4)
+
+    def test_lane_names_kept_out_of_gcode(self):
+        names = ["lane1", "lane 2\nM112", "lane3", "lane4"]
+        info = osp.kiln_printer(KilnMoonraker(afc=True, lane_names=names), KilnMoonraker(afc=True, lane_names=names).objects)
+        self.assertNotIn("lane 2\nM112", info["names"].values())
+        mr = KilnMoonraker(afc=True, lane_names=["lane1", "lane2", "lane3", "lane4"])
+        info = osp.kiln_printer(mr, mr.objects)
+        self.assertNotIn("\n", "".join(lane["material"] for lane in info["lanes"]))
+
+    def test_timelapse_plugin_from_settings(self):
+        seen = []
+        review = lambda job, refresh: seen.append(job) or ("skip", {"choices": {}})  # noqa: E731
+        self.export(KilnMoonraker(timelapse=None), review=review)  # empty zmod-compat macro, no plugin
+        self.assertFalse(seen[-1]["show"]["timelapse"])
+        self.export(KilnMoonraker(timelapse_mode="hyperlapse"), review=review)
+        self.assertTrue(seen[-1]["show"]["timelapse"])
+        self.assertIn("hyperlapse", seen[-1]["timelapse_note"])
+        # skip with every box as it started: the file as it was
+        self.write(GCODE)
+        ok, text, _ = self.export(KilnMoonraker(), review=review)
+        self.assertTrue(ok)
+        self.assertEqual(self.read(), GCODE)
+        self.assertIn("file unchanged", text)
 
     def window(self, choices):
         return lambda job, refresh: (self.jobs.append(job), ("skip", {"choices": choices}))[1]

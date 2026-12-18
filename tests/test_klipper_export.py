@@ -106,8 +106,11 @@ class KlipperExportTest(unittest.TestCase):
         self.assertTrue(ok, text)
         body = self.read()
         self.assertNotIn("; lanetag-klipper", body)  # nothing to map on one toolhead
-        self.assertEqual(body.count("TIMELAPSE_TAKE_FRAME"), 2)
+        self.assertEqual(body.count("TIMELAPSE_TAKE_FRAME"), 0)  # no window: the file's own frames (none)
         self.assertIn("one toolhead: Sunlu PLA Red", text)
+        ok, text, _ = self.export(KlipperMoonraker(lane=lane),
+                                  review=lambda job, refresh: ("skip", {"choices": {"timelapse": True}}))
+        self.assertEqual(self.read().count("TIMELAPSE_TAKE_FRAME"), 2)
 
     def test_one_toolhead_active_spool_mismatch_stops(self):
         ok, text, _ = self.export(KlipperMoonraker(active=8))  # PETG black loaded, file wants red PLA
