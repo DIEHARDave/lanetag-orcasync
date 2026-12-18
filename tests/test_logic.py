@@ -931,25 +931,31 @@ class MapPlateTest(unittest.TestCase):
 
     def test_material_fit(self):
         self.assertEqual(osp.material_fit("PLA", "PLA"), 0)
-        self.assertEqual(osp.material_fit("PLA", "PLA-CF"), 1)
+        self.assertEqual(osp.material_fit("PLA", "PLA-CF"), 3)  # -CF, -GF and silk only match their own kind
+        self.assertEqual(osp.material_fit("PLA-CF", "PLA CF"), 1)
+        self.assertEqual(osp.material_fit("PETG-CF", "PETG"), 3)
+        self.assertEqual(osp.material_fit("ABS-GF", "ABS"), 3)
+        self.assertEqual(osp.material_fit("PLA", "PLA Silk"), 3)
+        self.assertEqual(osp.material_fit("SILK", "PLA-SILK"), 1)
+        self.assertEqual(osp.material_fit("PLA", "PLA Matte"), 1)
         self.assertEqual(osp.material_fit("PLA", ""), 2)
         self.assertEqual(osp.material_fit("PLA", "PETG"), 3)
         self.assertEqual(osp.material_fit("PLA", "PLA+"), 0)
         self.assertEqual(osp.material_fit("PLA+", "PLA"), 0)
         self.assertEqual(osp.material_fit("PLA", "pla plus"), 0)
-        self.assertEqual(osp.material_fit("PLA+", "PLA-CF"), 1)
+        self.assertEqual(osp.material_fit("PLA+", "PLA-CF"), 3)
         self.assertEqual(osp.material_fit("PETG+", "PLA"), 3)
 
     def test_plan_by_material_then_color(self):
         slots = [{"slot": 1, "type": "PETG", "color": "#FF0000"},   # red PETG plate slot
-                 {"slot": 2, "type": "PLA", "color": "#000000"},    # black PLA: lane 4 PLA-CF black beats white PLA
+                 {"slot": 2, "type": "PLA", "color": "#000000"},    # black PLA: white PLA, not black PLA-CF
                  {"slot": 3, "type": "PLA", "color": "#FAFAFA"},    # white PLA
                  {"slot": 4, "type": "ABS", "color": "#00FF00"}]    # nothing fits
         lanes = osp.printer_lanes(MapMoonraker(), {"candidates": CANDIDATES})
         rows = osp.plan_map(slots, lanes)
-        self.assertEqual([r["lane"] for r in rows[:3]], [2, 4, 1])
+        self.assertEqual([r["lane"] for r in rows[:3]], [2, 1, 1])  # -CF only matches -CF
         self.assertFalse(rows[0]["warn"])
-        self.assertIn("same material family", rows[1]["note"])
+        self.assertIn("same material, far color", rows[1]["note"])
         self.assertTrue(rows[3]["warn"])
         self.assertIn("DIFFERENT", rows[3]["note"])
 
@@ -969,7 +975,7 @@ class MapPlateTest(unittest.TestCase):
                 "slot_types": ["PETG", "PLA", "PLA"], "slot_colors": ["#FF0000", "#000000", "#777777"],
                 "candidates": CANDIDATES}
         reply = osp.map_plate(MapMoonraker(), snap)
-        self.assertEqual([(r["slot"], r["lane"]) for r in reply["map_rows"]], [(1, 2), (2, 4)])
+        self.assertEqual([(r["slot"], r["lane"]) for r in reply["map_rows"]], [(1, 2), (2, 1)])
         self.assertEqual(reply["map_rows"][1]["preset"], "Sunlu PLA")
         self.assertEqual(reply["map_lanes"][0]["preset"], "Sunlu PLA+ 2.0")
         self.assertFalse(reply["map_lanes"][2]["loaded"])

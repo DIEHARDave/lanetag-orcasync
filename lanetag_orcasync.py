@@ -2229,15 +2229,27 @@ def plain_material(name):
     return re.sub(r"(\s*\+|\s+PLUS)$", "", name) or name
 
 
+def fit_family(name):
+    """The family a lane may stand in for: the base material (PLA-HF and PLA Matte are PLA), but a fiber-filled
+    material keeps its fill (PLA-CF and PLA CF are PLA-CF, never plain PLA) and any silk is SILK."""
+    parts = [x for x in re.split(r"[-+ _]", plain_material(name)) if x]
+    if not parts:
+        return ""
+    if "SILK" in parts:
+        return "SILK"
+    filled = [x for x in parts[1:] if x in ("CF", "GF")]
+    return parts[0] + ("-" + filled[0] if filled else "")
+
+
 def material_fit(want, have):
-    """0 same material (PLA and PLA+ count as the same), 1 same base material, 2 lane material unknown,
-    3 different."""
+    """0 same material (PLA and PLA+ count as the same), 1 same family (fit_family: -CF, -GF and silk only
+    match their own kind), 2 lane material unknown, 3 different."""
     want, have = plain_material(want), plain_material(have)
     if not have:
         return 2
     if not want or want == have:
         return 0
-    if base_material(want) == base_material(have):
+    if fit_family(want) == fit_family(have):
         return 1
     return 3
 
