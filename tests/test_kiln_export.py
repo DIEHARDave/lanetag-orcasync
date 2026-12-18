@@ -21,9 +21,11 @@ class KilnMoonraker:
     """Kiln OS with its own IFS (afc=False) or KILN_AFC over the IFS (afc=True)."""
     url = "http://10.0.1.179:7125"
 
-    def __init__(self, afc=False, multi=True, timelapse=True):
-        self.afc, self.multi, self.timelapse = afc, multi, timelapse
+    def __init__(self, afc=False, multi=True, timelapse=True, z_mode=None):
+        self.afc, self.multi, self.timelapse, self.z_mode = afc, multi, timelapse, z_mode
         self.objects = ["ifs_materials", "ifs", "gcode_macro PRINT_START", "gcode_macro TIMELAPSE_TAKE_FRAME"]
+        if z_mode:
+            self.objects.append("gcode_macro KILN_Z_MODE")
         if afc:
             self.objects += ["AFC", "AFC_lane lane1", "AFC_lane lane2", "AFC_lane lane3", "AFC_lane lane4"]
 
@@ -61,6 +63,8 @@ class KilnMoonraker:
                                 "unit": "IFS", "lane": int(lane[-1]), "spool_id": 7 if lane == "lane3" else None}
             elif name == "gcode_macro PRINT_START":
                 status[name] = {"mesh_every_print": 1, "adaptive_mesh": 1}
+            elif name == "gcode_macro KILN_Z_MODE" and self.z_mode:
+                status[name] = {"mode": self.z_mode, "source": "saved"}
         return status
 
 
@@ -102,7 +106,10 @@ class KilnExportTest(unittest.TestCase):
         # T0 red PLA -> slot 3 (Spoolman spool 7), T1 white PETG -> slot 1
         self.assertIn("IFS_MAP_TOOL TOOL=0 SLOT=3\nIFS_MAP_TOOL TOOL=1 SLOT=1\n", body)
         self.assertTrue(body.splitlines()[1].startswith("; lanetag-kiln start (IFS slot map"))
-        self.assertIn("PRINT_START BED=60 EXTRUDER=220 TOOL=0 LEVEL=0\n", body)
+        # No window: the bed leveling box is as the file starts it, so the file keeps its own LEVEL= and
+        # ADAPTIVE=. On Kiln the remembered bed_level / adaptive choices don't apply (the file, else
+        # KILN_Z_MODE, decides).
+        self.assertIn("PRINT_START BED=60 EXTRUDER=220 TOOL=0 LEVEL=1\n", body)
         self.assertEqual(body.count("TIMELAPSE_TAKE_FRAME"), 2)
         self.assertIn("T0->slot 3", text)
         # again: one block, frames not doubled
@@ -110,7 +117,43 @@ class KilnExportTest(unittest.TestCase):
         body = self.read()
         self.assertEqual(body.count("; lanetag-kiln start"), 1)
         self.assertEqual(body.count("TIMELAPSE_TAKE_FRAME"), 0)
-        self.assertIn("PRINT_START BED=60 EXTRUDER=220 TOOL=0 LEVEL=1 ADAPTIVE=0\n", body)
+        self.assertIn("PRINT_START BED=60 EXTRUDER=220 TOOL=0 LEVEL=1\n", body)
+
+    def window(self, choices):
+        return lambda job, refresh: (self.jobs.append(job), ("skip", {"choices": choices}))[1]
+
+    def test_kiln_z_mode(self):
+        # KILN_Z_MODE: PRINT_START without LEVEL= does what the mode says (only mesh meshes). LEVEL= is
+        # written only for a changed box, and taken out when the change is what the mode does anyway.
+        self.jobs = []
+        self.write(GCODE.replace(" LEVEL=1", ""))
+        ok, text, _ = self.export(KilnMoonraker(z_mode="none"))
+        self.assertTrue(ok, text)
+        self.assertIn("TOOL=0\n", self.read())  # no window: nothing written, mode none decides
+        ok, text, _ = self.export(KilnMoonraker(z_mode="none"), review=self.window({"bed_level": False}))
+        job = self.jobs[-1]
+        self.assertFalse(job["choices"]["bed_level"])
+        self.assertEqual(job["level_note"], "Printer's Z mode: none")
+        self.assertIn("TOOL=0\n", self.read())
+        self.export(KilnMoonraker(z_mode="none"), review=self.window({"bed_level": True}))
+        self.assertIn("TOOL=0 LEVEL=1\n", self.read())
+        # file LEVEL=1, unticked in mode none: LEVEL= taken out (LEVEL=0 would probe the centre)
+        ok, text, _ = self.export(KilnMoonraker(z_mode="none"), review=self.window({"bed_level": False}))
+        self.assertIn("TOOL=0\n", self.read())
+        self.assertIn("(Z mode none)", text)
+        # file LEVEL=0 left as it started stays
+        self.write(GCODE.replace("LEVEL=1", "LEVEL=0"))
+        self.export(KilnMoonraker(z_mode="none"), review=self.window({"bed_level": False}))
+        self.assertIn("TOOL=0 LEVEL=0\n", self.read())
+        # mode mesh wins over mesh_every_print; ticked = what it does: nothing written
+        self.write(GCODE.replace(" LEVEL=1", ""))
+        self.export(KilnMoonraker(z_mode="mesh"), review=self.window({"bed_level": True, "adaptive": False}))
+        self.assertTrue(self.jobs[-1]["choices"]["bed_level"])
+        self.assertIn("TOOL=0 ADAPTIVE=0\n", self.read())
+        # mode auto: ticked -> LEVEL=1
+        self.write(GCODE.replace(" LEVEL=1", ""))
+        self.export(KilnMoonraker(z_mode="auto"), review=self.window({"bed_level": True}))
+        self.assertIn("TOOL=0 LEVEL=1\n", self.read())
 
     def test_afc_lanes(self):
         ok, text, _ = self.export(KilnMoonraker(afc=True))
@@ -167,6 +210,11 @@ class KilnExportTest(unittest.TestCase):
         out, ren = osp.kiln_renumber_tools(["PRINT_START TOOL=0\n", "T0\n"] + full[2:] + ["T5\n"],
                                            [0, 1, 2, 3, 5], afc=True)
         self.assertEqual(ren, {})
+        # the same with per-filament config lines (max() of the empty map crashed here)
+        conf = ["; filament_colour = #000000;#000000;#000000;#000000;#000000;#D01010\n"]
+        out, ren = osp.kiln_renumber_tools(["PRINT_START TOOL=0\n", "T0\n"] + full[2:] + ["T5\n"] + conf,
+                                           [0, 1, 2, 3, 5], afc=True)
+        self.assertEqual((ren, out[-1]), ({}, conf[0]))
 
     def test_window_job(self):
         seen = []
@@ -187,7 +235,9 @@ class KilnExportTest(unittest.TestCase):
         # skip: options written, no map
         body = self.read()
         self.assertNotIn("IFS_MAP_TOOL", body)
-        self.assertIn("LEVEL=1 ADAPTIVE=1", body)
+        # the boxes as they started: LEVEL= and ADAPTIVE= left as the file has them
+        self.assertIn("TOOL=0 LEVEL=1\n", body)
+        self.assertNotIn("ADAPTIVE=", body)
         self.assertIn("map skipped", text)
 
     def test_on_mismatch_stops_automatic_picks(self):

@@ -3109,6 +3109,9 @@ KILN_START_LINE = re.compile(r"^\s*PRINT_START\b", re.IGNORECASE)
 KLIPPER_START_LINE = re.compile(r"^\s*(PRINT_START|START_PRINT)\b", re.IGNORECASE)
 KLIPPER_MESH_LINE = re.compile(r"^\s*(BED_MESH_CALIBRATE|G29)(?![\w.])", re.IGNORECASE)
 KILN_FRAME_LINE = re.compile(r"^\s*TIMELAPSE_TAKE_FRAME\b", re.IGNORECASE)
+# KILN_Z_MODE: what Kiln's PRINT_START does about Z without LEVEL= (only mesh meshes). LEVEL=1 meshes and
+# LEVEL=0 probes the centre whatever the mode, so the bed leveling box writes LEVEL= only to differ from it.
+KILN_Z_MODES = ("mesh", "auto", "stock", "none")
 
 
 def kiln_target(moonraker):
@@ -3173,6 +3176,8 @@ def kiln_renumber_tools(lines, tools, keep=KILN_TOOLS, afc=False):
                                   "the first tool from T%d-T%d only" % (first, keep[0], keep[-1], keep[0], keep[-1]))
             high = [first] + [t for t in high if t != first]
     ren = dict(zip(high, free))
+    if not ren:  # AFC with T0-T3 all used: the higher tools stay for AFC
+        return lines, {}
     nfil = len(kiln_config_list(lines, "filament_colour"))
     tcmd = re.compile(r"^(\s*T)([0-9]+)\b")
     tool = re.compile(r"^(\s*(?:PRINT_START|START_PRINT)\b.*\bTOOL=)([0-9]+)\b", re.IGNORECASE)
@@ -3271,14 +3276,28 @@ def kiln_file_options(lines, start=KILN_START_LINE):
 
 
 def kiln_set_param(code, name, value):
+    """code with NAME=value set (replaced, or added at the end); value "" takes NAME= out."""
     pat = r"\b" + name + r"=\S*"
+    if value == "":
+        return re.sub(r"\s*" + pat, "", code, flags=re.IGNORECASE)
     if re.search(pat, code, re.IGNORECASE):
         return re.sub(pat, "%s=%s" % (name, value), code, flags=re.IGNORECASE)
     return code.rstrip() + " %s=%s" % (name, value)
 
 
+def kiln_option_value(value, start, printer):
+    """What LEVEL= / ADAPTIVE= becomes for a box set to value (0/1): None (leave the file) when the box is as it
+    started, "" (take it out, so the printer's own setting applies) when value is what the printer does anyway,
+    else value."""
+    if value is None or value == start:
+        return None
+    if printer is not None and value == printer:
+        return ""
+    return value
+
+
 def kiln_apply_options(lines, level=None, timelapse=None, adaptive=None, start=KILN_START_LINE):
-    """LEVEL= / ADAPTIVE= on the PRINT_START line (None leaves it); TIMELAPSE_TAKE_FRAME after every
+    """LEVEL= / ADAPTIVE= on the PRINT_START line (None leaves it, "" takes it out); TIMELAPSE_TAKE_FRAME after every
     ";LAYER_CHANGE" (True) or removed (False; None leaves it)."""
     newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
     out, frames = [], any(KILN_FRAME_LINE.match(x) for x in lines)
@@ -3712,8 +3731,16 @@ def klipper_target(moonraker):
 
 def kiln_extras(moonraker, objects):
     """{"mesh", "adaptive": PRINT_START's mesh_every_print / adaptive_mesh (None: no PRINT_START macro),
+    "z_mode": KILN_Z_MODE's mode (mesh, auto, stock or none; None on a Kiln without it),
     "timelapse": None without the timelapse plugin, else Moonraker's timelapse "enabled" setting}."""
-    extras = {"mesh": None, "adaptive": None, "timelapse": None}
+    extras = {"mesh": None, "adaptive": None, "z_mode": None, "timelapse": None}
+    if "gcode_macro KILN_Z_MODE" in objects:
+        try:
+            mode = str((moonraker.query("gcode_macro KILN_Z_MODE").get("gcode_macro KILN_Z_MODE") or {})
+                       .get("mode") or "").lower()
+            extras["z_mode"] = mode if mode in KILN_Z_MODES else None
+        except (RuntimeError, TypeError, ValueError):
+            pass
     if "gcode_macro PRINT_START" in objects:
         try:
             ps = moonraker.query("gcode_macro PRINT_START").get("gcode_macro PRINT_START") or {}
@@ -3743,9 +3770,15 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
             choices["bed_level"] = False
         if choices["adaptive"] is None and adaptive is not None:
             choices["adaptive"] = bool(adaptive)
-    elif choices["adaptive"] is None:
-        default = adaptive if adaptive is not None else extras["adaptive"]
-        choices["adaptive"] = bool(1 if default is None else default)
+    rule = None
+    if kiln:  # the boxes start as the file says, else as the printer does anyway (not the last choice): what
+        # PRINT_START does without LEVEL= is KILN_Z_MODE's mode, or mesh_every_print on a Kiln without modes
+        mode = extras.get("z_mode")
+        printer = int(mode == "mesh") if mode is not None else extras["mesh"]
+        start = level if level in (0, 1) else (1 if printer is None else printer)
+        astart = adaptive if adaptive is not None else (1 if extras["adaptive"] is None else extras["adaptive"])
+        choices["bed_level"], choices["adaptive"] = bool(start), bool(astart)
+        rule = {"level": [start, printer], "adaptive": [astart, extras["adaptive"]], "z_mode": mode}
     if kiln:
         show = {"bed_level": level != "none", "adaptive": level != "none"
                 and (adaptive is not None or extras["adaptive"] is not None)}
@@ -3776,6 +3809,8 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
     return add_backups({"title": title, "printer": moonraker.url, "printer_name": "Kiln" if kiln else "Klipper",
             "lane_word": "Head" if info.get("heads") else "Lane" if info["afc"] or not kiln else "Slot",
             "auto_pa": False, "show": show, "no_probe": (not kiln) and info.get("probe_present") is False,
+            "level_rule": rule, "level_note": ("Printer's Z mode: %s" % rule["z_mode"]) if rule and rule["z_mode"]
+            else "",
             "timelapse_off": extras["timelapse"] is False, "thumbnail": gcode_thumbnail(lines),
             "tools": tools, "lanes": lanes, "choices": choices,
             "print_setup": True, "info": info}, backup_info(moonraker) if info["afc"] else None)
@@ -3866,13 +3901,22 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
             return False, "the printer's %ss don't match the file (on_mismatch %s): %s" % (
                 job["lane_word"].lower(), on_mismatch, "; ".join(problems)), None
     show = job["show"]
-    if show["bed_level"]:
+    rule = job.get("level_rule")
+    if rule and show["bed_level"]:  # Kiln: LEVEL= / ADAPTIVE= only to differ from the box's start and the printer
+        mesh = int(bool(choices["bed_level"]))
+        level = kiln_option_value(mesh, *rule["level"])
+        adaptive = None
+        if mesh and show["adaptive"] and choices["adaptive"] is not None:
+            adaptive = kiln_option_value(int(bool(choices["adaptive"])), *rule["adaptive"])
+    elif show["bed_level"]:
         level = int(bool(choices["bed_level"]))
     elif job.get("no_probe"):  # no Z probe attached: strip the mesh lines and pass LEVEL=0 to the start macro
         level = 0
     else:
         level = None
-    adaptive = int(choices["adaptive"]) if level != 0 and show["adaptive"] and choices["adaptive"] is not None else None
+    if not (rule and show["bed_level"]):
+        adaptive = (int(choices["adaptive"]) if level != 0 and show["adaptive"] and choices["adaptive"] is not None
+                    else None)
     timelapse = bool(choices["timelapse"]) if show["timelapse"] else None
     if platform == "kiln":
         lines = kiln_apply_options(lines, level, timelapse, adaptive)
@@ -3885,7 +3929,13 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     notes = []
     if renamed:
         notes.append("tools renumbered " + ", ".join("T%d->T%d" % m for m in sorted(renamed.items())))
-    if level is not None or adaptive is not None:
+    if rule and show["bed_level"]:
+        if level is not None or adaptive is not None:
+            mode = rule["z_mode"]
+            notes.append("bed mesh " + ("off" if not choices["bed_level"] else "on" if adaptive is None
+                                        else "adaptive" if choices["adaptive"] else "full bed")
+                         + (" (Z mode %s)" % mode if mode and level in ("", None) else ""))
+    elif level is not None or adaptive is not None:
         notes.append("bed mesh " + ("off" if level == 0 else "on" if adaptive is None
                                     else "adaptive" if adaptive else "full bed"))
     if timelapse is not None:
@@ -4064,7 +4114,7 @@ button:disabled{opacity:.5;cursor:default}
 <main id="rows"></main>
 <footer>
 <div class="opts">
-<label class="opt" id="bed_level_opt"><input type="checkbox" id="bed_level"> Bed leveling</label>
+<label class="opt" id="bed_level_opt"><input type="checkbox" id="bed_level"> Bed leveling <span class="sub" id="bed_level_note"></span></label>
 <label class="opt" id="adaptive_opt" hidden>Mesh area <select id="adaptive">
 <option value="" id="adaptive_printer" hidden>Printer's setting</option>
 <option value="0">Full bed</option>
@@ -4189,7 +4239,7 @@ function render(){
     ' Backups apply to this print only: the printer clears them when it ends.':''):
    'Pick a '+word().toLowerCase()+' for every tool first.';}
  const sh=job.show||{};$('auto_pa_opt').hidden=job.auto_pa===false;
- $('bed_level_opt').hidden=sh.bed_level===false;$('timelapse_opt').hidden=sh.timelapse===false;
+ $('bed_level_opt').hidden=sh.bed_level===false;$('bed_level_note').textContent=job.level_note||'';$('timelapse_opt').hidden=sh.timelapse===false;
  $('adaptive_opt').hidden=!sh.adaptive||(sh.bed_level!==false&&!$('bed_level').checked);
  $('adaptive_printer').hidden=$('adaptive_printer').disabled=!sh.adaptive_printer;
  if(!busy&&job.timelapse_off&&$('timelapse').checked&&sh.timelapse!==false){$('status').className='bad';
