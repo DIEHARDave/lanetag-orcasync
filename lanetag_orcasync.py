@@ -5962,9 +5962,9 @@ FAMILY = [
     ("lanetag-helixscreen", "LaneTag for HelixScreen", "https://github.com/DIEHARDave/lanetag-helixscreen",
      "LaneTag on the printer's HelixScreen touch screen: pick the slot for a scanned spool, write tags and "
      "weigh spools from the slot menu."),
-    ("lanetag-link", "LaneTag Link", "https://projects.die-hard.net/lanetag",
+    ("lanetag-link", "LaneTag Link", "https://github.com/DIEHARDave/lanetag-link",
      "LaneTag on your computer, or built into PrintWarden: a USB reader and scale for your printers and "
-     "Spoolman, your Station Wi-Fi readers, and Pegboard's LaneTag tab. Coming soon."),
+     "Spoolman, your Station Wi-Fi readers, and Pegboard's LaneTag tab (Android phones read and write tags there)."),
     ("lanetag-orcasync", "LaneTag OrcaSync", "https://github.com/DIEHARDave/lanetag-orcasync",
      "This plugin: your own filament presets in OrcaSlicer's slots from the Spoolman spools in your "
      "printer's lanes, and your filament tuning kept in Spoolman."),
