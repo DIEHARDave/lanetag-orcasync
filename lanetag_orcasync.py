@@ -2287,7 +2287,12 @@ def plan_map(slots, lanes):
             if best is None or key < best[0]:
                 best = (key, lane, fit, gap)
         row = dict(slot, lane=None, note="No loaded lane", warn=True, mismatch="lane")
-        if best is not None:
+        only = lanes[0] if len(lanes) == 1 else None
+        if best is None and only is not None and only.get("unknown"):
+            # The printer's only lane (a one-toolhead printer with no reader and no active spool): nothing
+            # else to choose, so pick it rather than leave the window on "Choose...". A lane known empty stays
+            row.update(lane=only["lane"], note="only lane, spool not known", warn=False, mismatch=None)
+        elif best is not None:
             _key, lane, fit, gap = best
             far = gap is not None and gap > FAR_COLOR
             row.update(lane=lane["lane"], note=match_note(fit, gap), warn=fit == 3 or far,

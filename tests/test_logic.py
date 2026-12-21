@@ -968,6 +968,28 @@ class MapPlateTest(unittest.TestCase):
         self.assertIsNone(rows[0]["lane"])
         self.assertTrue(rows[0]["warn"])
 
+    def test_only_lane_with_unknown_spool_is_picked(self):
+        # A one-toolhead printer with no reader and no active spool: its only lane is picked for every tool
+        lanes = [{"lane": 1, "material": "", "color": "", "loaded": False, "unknown": True}]
+        rows = osp.plan_map([{"slot": 1, "type": "PLA", "color": "#FFFFFF"},
+                             {"slot": 2, "type": "PETG", "color": "#000000"}], lanes)
+        self.assertEqual([r["lane"] for r in rows], [1, 1])
+        self.assertFalse(rows[0]["warn"])
+        self.assertIsNone(rows[0]["mismatch"])
+        self.assertEqual(osp.mismatch_problems(
+            [dict(r, tool=r["slot"] - 1) for r in rows], "error", "head"), [])
+
+    def test_only_loaded_lane_is_picked(self):
+        lanes = [{"lane": 1, "material": "PETG", "color": "#000000", "loaded": True}]
+        rows = osp.plan_map([{"slot": 1, "type": "PLA", "color": "#FFFFFF"}], lanes)
+        self.assertEqual(rows[0]["lane"], 1)
+
+    def test_unknown_lane_among_several_is_not_picked(self):
+        lanes = [{"lane": 1, "material": "", "color": "", "loaded": False, "unknown": True},
+                 {"lane": 2, "material": "", "color": "", "loaded": False}]
+        rows = osp.plan_map([{"slot": 1, "type": "PLA", "color": "#FFFFFF"}], lanes)
+        self.assertIsNone(rows[0]["lane"])
+
     def test_own_lane_wins_a_tie(self):
         lanes = [{"lane": n, "material": "PLA", "color": "#FFFFFF", "loaded": True} for n in (1, 2)]
         rows = osp.plan_map([{"slot": 2, "type": "PLA", "color": "#FFFFFF"}], lanes)
