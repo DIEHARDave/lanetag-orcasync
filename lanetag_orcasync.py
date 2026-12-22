@@ -2346,9 +2346,28 @@ def map_target(moonraker):
 
 
 def map_plate(moonraker, snap):
-    """{"map_rows", "map_lanes", "map_target"} for the Map plate to lanes table; changes nothing."""
+    """{"map_rows", "map_lanes", "map_target", "lane_word"} for the Map plate to lanes table; changes nothing."""
     lanes = printer_lanes(moonraker, snap)
-    return {"map_rows": plan_map(plate_slots(snap), lanes), "map_lanes": lanes, "map_target": map_target(moonraker)}
+    target = map_target(moonraker)
+    return {"map_rows": plan_map(plate_slots(snap), lanes), "map_lanes": lanes, "map_target": target,
+            "lane_word": printer_lane_word(moonraker, target)}
+
+
+def printer_lane_word(moonraker, target=None):
+    """What the printer calls its lanes, the same word the export window uses: "Head" on the Snapmaker U1,
+    the Creator 5 and a Klipper printer with several heads, "Slot" on an AD5X's IFS (Zmod, or Kiln without
+    AFC), else "Lane"."""
+    if target == "u1":
+        return "Head"
+    try:
+        zmod = zmod_target(moonraker)
+        if zmod:
+            return EXPORT_LANE_WORDS.get(zmod, "Head")
+        kiln, objects = kiln_target(moonraker)
+        info = kiln_printer(moonraker, objects, kiln or "klipper")
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        return "Lane"
+    return "Head" if info.get("heads") else "Lane" if info["afc"] or not kiln else "Slot"
 
 
 def apply_map_presets(moonraker, snap, picks):
@@ -4675,7 +4694,7 @@ than that count opens and you switch to this printer, OrcaSlicer removes the ext
   <button id="mapApply" disabled>Apply presets, keep colors</button>
   <label><input type="checkbox" id="mapAll" disabled> Select all</label></div>
 <div class="lane-pills" id="mapLanes" hidden></div>
-<table id="mapTable" hidden><thead><tr><th title="Ticked slots get their lane's preset">Apply</th><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
+<table id="mapTable" hidden><thead><tr><th title="Ticked slots get their lane's preset">Apply</th><th>Slot</th><th>Plate filament</th><th id="mapLaneHead">Lane</th><th id="mapSpoolHead">Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
 <div class="status" id="plateMapStatus"></div>
 </div>
 
@@ -5310,10 +5329,12 @@ function cname(c) {
   return best;
 }
 // The map's lane list: the material, then the spool's name, or the color in words when there is no spool name.
+// The printer's own word for its lanes (Head, Slot or Lane), as the export window says it.
+let mapWord = 'Lane';
 function mapLaneText(l) {
-  if (!l.loaded) return 'Lane ' + l.lane + ' · empty';
+  if (!l.loaded) return mapWord + ' ' + l.lane + ' · empty';
   const what = l.spool_name || cname(l.color);
-  return 'Lane ' + l.lane + ' · ' + (l.material || '?') + (what ? ' · ' + what : '');
+  return mapWord + ' ' + l.lane + ' · ' + (l.material || '?') + (what ? ' · ' + what : '');
 }
 // An option in the lane's color where the web view draws options itself (Windows, Linux).
 function mapLaneStyle(l) {
@@ -5349,8 +5370,10 @@ function renderMap(rows, lanes, results) {
   $('mapTable').hidden = false;
   // Each lane's color above the table, so the colors show without opening a list; the list names the spools.
   $('mapLanes').innerHTML = mapLanes.map(l => '<span class="lane-pill' + (l.loaded ? '' : ' dim') + '" title="' +
-    esc(l.loaded ? mapLaneText(l) : 'Lane ' + l.lane + ' · empty') + '">' + chip(l.loaded && l.color) +
-    esc(l.loaded ? (l.material || '?') : 'empty') + ' – Lane ' + l.lane + '</span>').join('');
+    esc(mapLaneText(l)) + '">' + chip(l.loaded && l.color) +
+    esc((l.loaded ? (l.material || '?') : 'empty') + ' – ' + mapWord + ' ' + l.lane) + '</span>').join('');
+  $('mapLaneHead').textContent = mapWord;
+  $('mapSpoolHead').textContent = mapWord + ' spool';
   $('mapLanes').hidden = !mapLanes.length;
   $('mapTable').tBodies[0].innerHTML = mapRows.map(r => {
     const lane = mapLanes.find(l => l.lane === r.lane);
@@ -5503,6 +5526,7 @@ orca.onMessage(m => {
   if (!m.done && !m.error) return;
   if (m.sync) renderSync(m.sync);
   if (m.map_rows) {
+    mapWord = m.lane_word || 'Lane';
     renderMap(m.map_rows, m.map_lanes);
   }
   if (m.map_applied) renderMap(null, null, m.map_applied);
@@ -7629,8 +7653,8 @@ def run_command(worker, command, message, snap):
         if command == "map_plate":
             reply = map_plate(moonraker, snap)
             warn = sum(r["warn"] for r in reply["map_rows"])
-            reply["message"] = "%d slot(s) matched to lanes%s. Nothing changed yet." % (
-                len(reply["map_rows"]), "; %d need a look" % warn if warn else "")
+            reply["message"] = "%d slot(s) matched to %ss%s. Nothing changed yet." % (
+                len(reply["map_rows"]), reply["lane_word"].lower(), "; %d need a look" % warn if warn else "")
             return reply
         if command == "map_apply":
             worker.syncing = True
