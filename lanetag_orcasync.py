@@ -4602,6 +4602,8 @@ textarea { width: 100%; box-sizing: border-box; font: 12px monospace; color: inh
 .low { color: #d13c32; font-weight: 600; }
 .chip { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--line);
         vertical-align: -2px; margin-right: 5px; }
+.lane-pills { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 8px 0; }
+.lane-pills[hidden] { display: none; }
 select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px;
          padding: 2px 4px; }
 select option { color: CanvasText; background: Canvas; }
@@ -4664,6 +4666,7 @@ than that count opens and you switch to this printer, OrcaSlicer removes the ext
 <div class="row"><button id="mapPlate">Find lanes</button>
   <button id="mapApply" disabled>Apply presets, keep colors</button>
   <label><input type="checkbox" id="mapAll" disabled> Select all</label></div>
+<div class="lane-pills" id="mapLanes" hidden></div>
 <table id="mapTable" hidden><thead><tr><th title="Ticked slots get their lane's preset">Apply</th><th>Slot</th><th>Plate filament</th><th>Lane</th><th>Lane spool</th><th>Match</th></tr></thead><tbody></tbody></table>
 <div class="status" id="plateMapStatus"></div>
 </div>
@@ -5279,6 +5282,36 @@ $('writeIds').onclick = () => {
 let syncRows = [], mapRows = [], mapLanes = [];
 const chip = c => c ? '<span class="chip" style="background:' + esc(c) + '"></span>' : '';
 function laneLabel(l) { return 'Lane ' + l.lane + (l.loaded ? ' · ' + (l.material || '?') : ' · empty'); }
+// A lane's color in words, for the lane list: macOS draws a select's options natively, so a shaded option
+// shows nothing there, and with no Spoolman spool there is no spool name to carry the color.
+const CNAMES = [['Black','000000'],['White','ffffff'],['Gray','808080'],['Silver','c0c0c0'],['Red','d62828'],
+  ['Dark Red','8b0000'],['Orange','ff8c00'],['Yellow','ffd700'],['Gold','c9a227'],['Olive','808000'],
+  ['Green','2e9e44'],['Lime','7cfc00'],['Dark Green','006400'],['Teal','008080'],['Cyan','00c8e0'],
+  ['Sky Blue','87ceeb'],['Blue','1e5fd8'],['Navy','000080'],['Purple','7b2a9c'],['Violet','a070e0'],
+  ['Magenta','e020c0'],['Pink','ffb6c8'],['Hot Pink','ff69b4'],['Brown','8b4513'],['Tan','d2b48c'],['Beige','efe0c0']];
+function rgb(c) { const m = /^#?([0-9a-f]{6})/i.exec(c || ''); if (!m) return null; const v = parseInt(m[1], 16);
+  return [v >> 16, (v >> 8) & 255, v & 255]; }
+function cname(c) {
+  const a = rgb(c); if (!a) return '';
+  let best = '', bd = 1e9;
+  for (const [n, h] of CNAMES) {
+    const b = rgb(h), r = (a[0] + b[0]) / 2, dr = a[0] - b[0], dg = a[1] - b[1], db = a[2] - b[2];
+    const d = (2 + r / 256) * dr * dr + 4 * dg * dg + (2 + (255 - r) / 256) * db * db;
+    if (d < bd) { bd = d; best = n; }
+  }
+  return best;
+}
+// The map's lane list: the material, then the spool's name, or the color in words when there is no spool name.
+function mapLaneText(l) {
+  if (!l.loaded) return 'Lane ' + l.lane + ' · empty';
+  const what = l.spool_name || cname(l.color);
+  return 'Lane ' + l.lane + ' · ' + (l.material || '?') + (what ? ' · ' + what : '');
+}
+// An option in the lane's color where the web view draws options itself (Windows, Linux).
+function mapLaneStyle(l) {
+  const a = l.loaded && rgb(l.color); if (!a) return '';
+  return ' style="background:' + esc(l.color) + ';color:' + ((a[0] * 299 + a[1] * 587 + a[2] * 114) / 1000 > 150 ? '#000' : '#fff') + '"';
+}
 // Backup lanes: one row per AFC lane, its backup a dropdown (another lane with filament, or none).
 let backupRows = [];
 function renderBackups(rows) {
@@ -5306,10 +5339,15 @@ function renderMap(rows, lanes, results) {
   const done = {};
   (results || []).forEach(r => done[r.slot] = r.status);
   $('mapTable').hidden = false;
+  // What each lane holds, above the table, so the lanes' colors show without opening a list.
+  $('mapLanes').innerHTML = mapLanes.map(l => '<span class="lane-pill">' + chip(l.loaded && l.color) +
+    '<b>Lane ' + l.lane + '</b> ' + esc(l.loaded ? (l.spool_name || [l.material, cname(l.color)].filter(Boolean).join(' ') || '?')
+    : 'empty') + '</span>').join('');
+  $('mapLanes').hidden = !mapLanes.length;
   $('mapTable').tBodies[0].innerHTML = mapRows.map(r => {
     const lane = mapLanes.find(l => l.lane === r.lane);
     const options = '<option value="">—</option>' + mapLanes.map(l => '<option value="' + l.lane + '"' +
-      (l.lane === r.lane ? ' selected' : '') + '>' + esc(laneLabel(l)) + '</option>').join('');
+      (l.lane === r.lane ? ' selected' : '') + mapLaneStyle(l) + '>' + esc(mapLaneText(l)) + '</option>').join('');
     const left = lane && lane.percent != null ? ' <span class="' + (lane.low ? 'low' : 'dim') + '">' + lane.percent + '% left</span>' : '';
     const spool = lane ? chip(lane.color) + esc(lane.spool_name || (lane.spool ? '#' + lane.spool : lane.material || '—')) + left +
       (lane.preset ? '<div class="dim">' + esc(lane.preset) + '</div>' : lane.status ? '<div class="dim">' + esc(lane.status) + '</div>' : '') : '—';
