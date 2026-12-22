@@ -5343,7 +5343,7 @@ function renderMap(rows, lanes, results) {
   // Each lane's color above the table, so the colors show without opening a list; the list names the spools.
   $('mapLanes').innerHTML = mapLanes.map(l => '<span class="lane-pill' + (l.loaded ? '' : ' dim') + '" title="' +
     esc(l.loaded ? mapLaneText(l) : 'Lane ' + l.lane + ' · empty') + '">' + chip(l.loaded && l.color) +
-    'Lane ' + l.lane + (l.loaded ? '' : ' · empty') + '</span>').join('');
+    esc(l.loaded ? (l.material || '?') : 'empty') + ' – Lane ' + l.lane + '</span>').join('');
   $('mapLanes').hidden = !mapLanes.length;
   $('mapTable').tBodies[0].innerHTML = mapRows.map(r => {
     const lane = mapLanes.find(l => l.lane === r.lane);
