@@ -4602,7 +4602,8 @@ textarea { width: 100%; box-sizing: border-box; font: 12px monospace; color: inh
 .low { color: #d13c32; font-weight: 600; }
 .chip { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid var(--line);
         vertical-align: -2px; margin-right: 5px; }
-.lane-pills { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 8px 0; }
+.lane-pills { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0; }
+.lane-pill { white-space: nowrap; }
 .lane-pills[hidden] { display: none; }
 select { font: inherit; color: inherit; background: transparent; border: 1px solid var(--line); border-radius: 6px;
          padding: 2px 4px; }
@@ -5339,10 +5340,10 @@ function renderMap(rows, lanes, results) {
   const done = {};
   (results || []).forEach(r => done[r.slot] = r.status);
   $('mapTable').hidden = false;
-  // What each lane holds, above the table, so the lanes' colors show without opening a list.
-  $('mapLanes').innerHTML = mapLanes.map(l => '<span class="lane-pill">' + chip(l.loaded && l.color) +
-    '<b>Lane ' + l.lane + '</b> ' + esc(l.loaded ? (l.spool_name || [l.material, cname(l.color)].filter(Boolean).join(' ') || '?')
-    : 'empty') + '</span>').join('');
+  // Each lane's color above the table, so the colors show without opening a list; the list names the spools.
+  $('mapLanes').innerHTML = mapLanes.map(l => '<span class="lane-pill' + (l.loaded ? '' : ' dim') + '" title="' +
+    esc(l.loaded ? mapLaneText(l) : 'Lane ' + l.lane + ' · empty') + '">' + chip(l.loaded && l.color) +
+    'Lane ' + l.lane + (l.loaded ? '' : ' · empty') + '</span>').join('');
   $('mapLanes').hidden = !mapLanes.length;
   $('mapTable').tBodies[0].innerHTML = mapRows.map(r => {
     const lane = mapLanes.find(l => l.lane === r.lane);
