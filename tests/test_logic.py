@@ -1005,6 +1005,8 @@ class MapPlateTest(unittest.TestCase):
         self.assertEqual(reply["map_lanes"][0]["preset"], "Sunlu PLA+ 2.0")
         self.assertFalse(reply["map_lanes"][2]["loaded"])
         self.assertIn("No matching preset", reply["map_lanes"][1]["status"])
+        self.assertEqual(reply["lane_word"], "Lane")  # printer kind unknown
+        self.assertEqual(osp.printer_lane_word(MapMoonraker(), "u1"), "Head")
 
     def test_apply_keeps_plate_color(self):
         calls, colors = [], []
