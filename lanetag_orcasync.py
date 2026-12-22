@@ -351,7 +351,10 @@ def drop_stale_head_spools(value, print_task_config, spool_color):
     """lane_data without a spool the Snapmaker U1's head no longer holds. HelixScreen's lane_data keeps a
     head's spool after the head is set by hand (Fluidd's AFC dialog clears the head's spool and sets a
     color), so a lane whose head has no spool in print_task_config and whose head color is far from the
-    spool's color loses that spool. spool_color: spool id -> '#RRGGBB' or ''."""
+    spool's color loses that spool. A lane whose head holds another spool in print_task_config takes the
+    head's: SpoolLink sets it, while HelixScreen (up to 1.2.0-beta.2 at least) never reads it and can keep a
+    spool picked before (seen 2026-12-22: lane 4 kept spool 112 after SpoolLink set 91).
+    spool_color: spool id -> '#RRGGBB' or ''."""
     ids = (print_task_config or {}).get("filament_spool_id")
     colors = (print_task_config or {}).get("filament_color_rgba")
     if not isinstance(ids, list) or not isinstance(colors, list):
@@ -364,7 +367,11 @@ def drop_stale_head_spools(value, print_task_config, spool_color):
                 head = int(str(lane.get("lane", "")))
             except ValueError:
                 head = -1
-            if 0 <= head < min(len(ids), len(colors)) and not ids[head]:
+            head_spool = ids[head] if 0 <= head < len(ids) else None
+            if isinstance(head_spool, int) and head_spool > 0 and head_spool != spool_id:
+                lane = dict(lane, spool_id=head_spool)
+                lane.pop("name", None)
+            elif 0 <= head < min(len(ids), len(colors)) and not ids[head]:
                 gap = color_gap(normalize_color(str(colors[head] or "")[:6]), spool_color(spool_id))
                 if gap is not None and gap > FAR_COLOR:
                     lane = dict(lane, spool_id=None)

@@ -1319,6 +1319,17 @@ class ExportTest(unittest.TestCase):
         self.assertEqual([osp.lane_spool_id(kept[k]) for k in ("T0", "T1", "T3")], [111, 91, None])
         self.assertIs(osp.drop_stale_head_spools(lanes, {}, colors.get), lanes)
 
+    def test_u1_head_spool_wins_over_lane_data(self):
+        # HelixScreen kept spool 112 on lane 4 after SpoolLink set the head to 91 (2026-12-22)
+        lanes = {"T0": {"lane": "0", "spool_id": 112, "color": "#FFFFFF", "name": "HS PLA White"},
+                 "T3": {"lane": "3", "spool_id": 112, "color": "#674B47", "name": "HS PLA White"}}
+        ptc = {"filament_spool_id": [112, 109, 90, 91],
+               "filament_color_rgba": ["FFFFFFFF", "000000FF", "C19E86FF", "674B47FF"]}
+        kept = osp.drop_stale_head_spools(lanes, ptc, lambda s: "")
+        self.assertEqual([osp.lane_spool_id(kept[k]) for k in ("T0", "T3")], [112, 91])
+        self.assertNotIn("name", kept["T3"])
+        self.assertEqual(kept["T0"]["name"], "HS PLA White")
+
     def test_plus_grade_wins_on_color(self):
         slots = [{"slot": 1, "type": "PLA", "color": "#1E6FC0"}]
         lanes = [{"lane": 1, "material": "PLA+", "color": "#1729AB", "loaded": True},
