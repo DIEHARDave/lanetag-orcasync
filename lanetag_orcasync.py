@@ -2793,15 +2793,57 @@ def printer_print_setup(moonraker):
     return bool((status.get("pressure_advance") or {}).get("print_setup"))
 
 
+def zmod_use_kamp(moonraker):
+    """Zmod's mesh area for every print: save_variables use_kamp, 1 adaptive (KAMP), 0 full bed (Zmod's
+    default when never set). None when the printer doesn't answer or has no save_variables."""
+    try:
+        status = moonraker.query("save_variables")
+    except Exception:
+        return None
+    if "save_variables" not in status:
+        return None
+    variables = (status["save_variables"] or {}).get("variables") or {}
+    try:
+        return 1 if int(variables.get("use_kamp", 0) or 0) else 0
+    except (TypeError, ValueError):
+        return None
+
+
 def export_job(moonraker, lines, title, choices, printer="u1"):
     """What the export window shows: the file's tools with a lane picked for each, the lanes,
     the choices and whether the printer applies them."""
     lanes = export_lanes(moonraker)
-    return add_backups({"title": title, "printer": moonraker.url, "printer_name": EXPORT_PRINTERS.get(printer, printer),
+    job = add_backups({"title": title, "printer": moonraker.url, "printer_name": EXPORT_PRINTERS.get(printer, printer),
             "lane_word": EXPORT_LANE_WORDS.get(printer, "Head"), "auto_pa": printer in EXPORT_AUTO_PA,
             "thumbnail": gcode_thumbnail(lines),
             "tools": plan_map(gcode_tools(lines), lanes), "lanes": lanes, "choices": export_choices(choices),
             "print_setup": printer_print_setup(moonraker)}, backup_info(moonraker))
+    if printer in ZMOD_EXPORTS:
+        # Mesh area: Zmod has one setting for every print (SAVE_ZMOD_DATA USE_KAMP=), read when the print
+        # starts. The window starts on it ("Current"); the other choice changes it on Continue.
+        job["zmod_kamp"] = zmod_use_kamp(moonraker)
+        job["choices"]["adaptive"] = None
+        if job["zmod_kamp"] is not None:
+            job["show"] = {"adaptive": True, "adaptive_printer": True}
+    return job
+
+
+def zmod_mesh_area(moonraker, job, choices):
+    """Set Zmod's USE_KAMP when the window picked the other mesh area with bed leveling on. Returns a note
+    for the export message ("" when nothing changed)."""
+    current = job.get("zmod_kamp")
+    want = choices.get("adaptive")
+    if current is None or want is None or not choices.get("bed_level") or int(bool(want)) == current:
+        return ""
+    value = int(bool(want))
+    area = "adaptive" if value else "full bed"
+    try:
+        moonraker.gcode("SAVE_ZMOD_DATA USE_KAMP=%d" % value)
+    except Exception as error:
+        log_event("error", "zmod_use_kamp", host=moonraker.url, value=value, error=str(error))
+        return ", mesh area NOT changed (%s)" % error
+    log_event("info", "zmod_use_kamp", host=moonraker.url, value=value)
+    return ", Zmod mesh area now %s (USE_KAMP=%d)" % (area, value)
 
 
 def backup_info(moonraker):
@@ -3120,6 +3162,8 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
         picks = clean_picks(data.get("map"), {row["tool"] for row in job["tools"]})
         backups = clean_backups(data.get("backup"), picks)
         choices = answer["choices"]
+        if printer in ZMOD_EXPORTS:  # Zmod's mesh area is the printer's own setting: never saved here
+            answer["choices"] = dict(answer["choices"], adaptive=None)
     choices = export_choices(choices)
     option_lines = print_option_lines(picks, choices, job["auto_pa"])
     runout = runout_line(backups, job["lanes"]) if job.get("backup") else None
@@ -3131,14 +3175,15 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
             out = add_zmod_color_data(out)
         handle.writelines(fix_md5(out, add=printer in ZMOD_EXPORTS))
     log_event("info", "export", host=moonraker.url, lines=option_lines, window=review is not None)
+    mesh = zmod_mesh_area(moonraker, job, choices) if printer in ZMOD_EXPORTS else ""
     word = job["lane_word"].lower()
     text = ", ".join("T%d->%s %d" % (tool, word, lane) for tool, lane in sorted(picks.items()))
     note = "" if job["print_setup"] else " (LaneTag for Klipper on the printer does not apply them yet: update it)"
     auto_pa = ", auto PA %s" % choices["auto_pa"] if job["auto_pa"] else ""
     if runout:
         text += backup_text(backups, job["lanes"], word)
-    return True, "%s; bed leveling %s, timelapse %s%s%s" % (
-        text or "no tool map", "on" if choices["bed_level"] else "off",
+    return True, "%s; bed leveling %s%s, timelapse %s%s%s" % (
+        text or "no tool map", "on" if choices["bed_level"] else "off", mesh,
         "on" if choices["timelapse"] else "off", auto_pa, note), answer
 
 
@@ -4186,7 +4231,7 @@ background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10
 .tool,.pick{display:flex;gap:10px;align-items:center;min-width:0}
 .sw{width:22px;height:22px;border-radius:50%;flex:none;border:1px solid var(--line);
 background:repeating-linear-gradient(45deg,var(--line) 0 3px,transparent 3px 6px)}
-.t{font-weight:600}.sub{color:var(--dim);font-size:12px}
+.t{font-weight:600}.sub{color:var(--dim);font-size:12px}.sub.warn{color:var(--warn)}
 .lanes{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:6px;font-size:12px;color:var(--dim)}
 .lanes:empty{display:none}.chip{display:flex;gap:5px;align-items:center}.chip .sw{width:14px;height:14px}
 select{flex:1;min-width:0;padding:6px 8px;border-radius:6px;border:1px solid var(--line);background:var(--bg);
@@ -4214,7 +4259,7 @@ button:disabled{opacity:.5;cursor:default}
 <label class="opt" id="adaptive_opt" hidden>Mesh area <select id="adaptive">
 <option value="" id="adaptive_printer" hidden>Printer's setting</option>
 <option value="0">Full bed</option>
-<option value="1">Adaptive</option></select></label>
+<option value="1">Adaptive</option></select> <span class="sub warn" id="adaptive_note"></span></label>
 <label class="opt" id="timelapse_opt"><input type="checkbox" id="timelapse"> Timelapse <span class="sub" id="timelapse_note"></span></label>
 <label class="opt" id="auto_pa_opt">Auto PA <select id="auto_pa">
 <option value="missing">Only spools with no stored PA</option>
@@ -4339,6 +4384,12 @@ function render(){
  $('timelapse_note').textContent=job.timelapse_note||'';
  $('adaptive_opt').hidden=!sh.adaptive||(sh.bed_level!==false&&!$('bed_level').checked);
  $('adaptive_printer').hidden=$('adaptive_printer').disabled=!sh.adaptive_printer;
+ // Zmod: one mesh area for every print. "Current (...)" keeps it; the other option changes it.
+ const zk=job.zmod_kamp,zm=zk===0||zk===1;
+ $('adaptive_printer').textContent=zm?'Current ('+(zk?'Adaptive':'Full bed')+')':"Printer's setting";
+ for(const v of ['0','1']){const o=$('adaptive').querySelector('option[value="'+v+'"]');o.hidden=o.disabled=zm&&v===String(zk);}
+ $('adaptive_note').textContent=zm&&$('adaptive').value!==''&&!$('adaptive_opt').hidden?
+  "Changes Zmod's mesh setting (USE_KAMP) for every print, until you change it back here or in Zmod.":'';
  if(!busy&&job.timelapse_off&&$('timelapse').checked&&sh.timelapse!==false){$('status').className='bad';
   $('status').textContent="Timelapse is off in the printer's timelapse settings: no video is made.";}
 }
@@ -4353,7 +4404,7 @@ $('apply').onclick=()=>{const map={},backup={};for(const t in sel)if(sel[t]){map
  post({action:'apply',map:map,backup:backup,choices:choices(),window_off:$('off').checked});};
 $('skip').onclick=()=>{busy=true;render();post({action:'skip',choices:choices(),window_off:$('off').checked});};
 $('cancel').onclick=()=>post({action:'cancel'});
-$('bed_level').onchange=render;$('timelapse').onchange=render;
+$('bed_level').onchange=render;$('timelapse').onchange=render;$('adaptive').onchange=render;
 $('refresh').onclick=()=>{busy=true;render();$('status').textContent='Reading the printer...';post({action:'refresh'});};
 post({action:'ready'});setInterval(()=>post({action:'heartbeat'}),1000);
 </script></body></html>

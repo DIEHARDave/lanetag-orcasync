@@ -1245,6 +1245,42 @@ class ExportTest(unittest.TestCase):
         self.assertIn("T0->slot 2", text)
         self.assertNotIn("auto PA", text)
 
+    def test_zmod_mesh_area(self):
+        class Zmod(ExportMoonraker):
+            def __init__(self, kamp):
+                ExportMoonraker.__init__(self)
+                self.kamp = kamp
+
+            def query(self, *objects):
+                status = ExportMoonraker.query(self, *objects)
+                if self.kamp is not None:
+                    status["save_variables"] = {"variables": {"use_kamp": self.kamp}}
+                return status
+        # the window starts on the printer's setting, whatever was saved
+        job = osp.export_job(Zmod(1), [], "x", {"bed_level": True, "adaptive": False}, "c5")
+        self.assertEqual(job["zmod_kamp"], 1)
+        self.assertIsNone(job["choices"]["adaptive"])
+        self.assertTrue(job["show"]["adaptive"] and job["show"]["adaptive_printer"])
+        self.assertIsNone(osp.export_job(Zmod(None), [], "x", None, "c5")["zmod_kamp"])
+        self.assertNotIn("zmod_kamp", osp.export_job(Zmod(1), [], "x", None, "u1"))
+
+        def run(kamp, choices):
+            printer = Zmod(kamp)
+            with open(self.path, "w", encoding="utf-8", newline="") as handle:
+                handle.write(EXPORT_GCODE)
+            review = lambda job, refresh: ("apply", {"map": {"0": 2, "1": 1}, "choices": choices})
+            ok, text, answer = osp.export_print_options(self.path, printer, None, review=review, printer="c5")
+            self.assertTrue(ok, text)
+            return printer.sent, text, answer
+        sent, text, answer = run(1, {"bed_level": True, "adaptive": False})
+        self.assertEqual(sent, ["SAVE_ZMOD_DATA USE_KAMP=0"])
+        self.assertIn("Zmod mesh area now full bed", text)
+        self.assertIsNone(answer["choices"]["adaptive"])  # never saved: the printer keeps it
+        self.assertEqual(run(1, {"bed_level": True, "adaptive": None})[0], [])   # Current
+        self.assertEqual(run(1, {"bed_level": True, "adaptive": True})[0], [])   # same as current
+        self.assertEqual(run(0, {"bed_level": False, "adaptive": True})[0], [])  # leveling off
+        self.assertEqual(run(0, {"bed_level": True, "adaptive": True})[0], ["SAVE_ZMOD_DATA USE_KAMP=1"])
+
     def test_zmod_file_without_md5_gets_one(self):
         import hashlib
         osp.export_print_options(self.path, ExportMoonraker(), None, printer="ad5x")
