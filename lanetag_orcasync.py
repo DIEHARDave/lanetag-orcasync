@@ -1956,13 +1956,15 @@ def printer_info(bundle):
     printer = bundle.printers.edited_preset()
     if not printer:
         return {"printer": "", "print_host": "", "nozzle": ""}
-    return {"printer": printer.label(True),
+    info = {"printer": printer.label(True),
             "print_host": _first(printer.config_value("print_host")),
             "printer_model": _first(printer.config_value("printer_model")),
             "steps": slot_values(bundle, "slicing_pipeline_plugin"),
             # pressure advance is kept per nozzle: the preset's first nozzle (pa_<key>_<nozzle>)
             "nozzle": preset_nozzle(printer.config_value("nozzle_diameter"),
                                     _first(printer.config_value("nozzle_volume_type")))}
+    info["m1d"] = m1d_preset_state(bundle, info)
+    return info
 
 
 def _first(value):
@@ -2649,12 +2651,143 @@ class StepAutoAdd:
 STEP_AUTO_ADD = StepAutoAdd()
 
 
+# Copy and mirror mode for the Sovol M1D in regular OrcaSlicer, which has the modes for IDEX printers but no
+# M1D preset that uses them (SovolSlicer has its own). The LaneTag tab's button writes these printer settings
+# as an unsaved edit. OrcaSlicer's own per-mode G-code runs before the start G-code, too early here
+# (START_PRINT goes back to one head), so the start G-code switches the mode itself, with the lines
+# SovolSlicer writes. It also heats the nozzle for a normal print, which OrcaSlicer leaves to the start G-code.
+M1D_BLOCK_START = "; LaneTag M1D start"
+M1D_BLOCK_END = "; LaneTag M1D end"
+M1D_START_BLOCK = """; LaneTag M1D start
+M400
+{if imex_mode == "copy" || imex_mode == "mirror"}
+{if imex_mode == "copy"}
+; PRINT_MODE: COPY
+{else}
+; PRINT_MODE: MIRROR
+{endif}
+; SELECTED_EXTRUDER: 1
+T0
+M104 T0 S{nozzle_temperature_initial_layer[0]}
+M104 T1 S{nozzle_temperature_initial_layer[1]}
+M109 T1 S{nozzle_temperature_initial_layer[1]}
+M109 T0 S{nozzle_temperature_initial_layer[0]}
+T1
+{if imex_mode == "copy"}
+COPY_PRINT
+{else}
+MIRROR_PRINT
+{endif}
+{else}
+; PRINT_MODE: MULTI
+; SELECTED_EXTRUDER: 0
+M109 S{nozzle_temperature_initial_layer[initial_extruder]} T{initial_extruder}
+{endif}
+M400
+; LaneTag M1D end
+"""
+M1D_END_BLOCK = """; LaneTag M1D start
+{if imex_mode == "copy"}
+; Selected extruder: T1
+; print_mode = COPY_PRINT
+{elsif imex_mode == "mirror"}
+; Selected extruder: T1
+; print_mode = MIRROR_PRINT
+{else}
+; print_mode = MULTI_NOZZLE_PRINT
+{endif}
+; LaneTag M1D end
+"""
+M1D_MODES = (("primary", "0:P"), ("copy", "0:P,1:C"), ("mirror", "0:P,1:M"))
+M1D_CLEARANCE = "40"  # mm kept free left of the middle in mirror mode, as SovolSlicer does
+
+
+def is_m1d_printer(info):
+    """The printer preset is a Sovol M1D: by its printer_model, or its name (own presets often have no model)."""
+    return any(re.search(r"\bM1D\b", str(info.get(key) or ""), re.IGNORECASE) for key in ("printer_model", "printer"))
+
+
+def escape_string(text):
+    """A single text setting (G-code) as OrcaSlicer serializes it."""
+    return text.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "\\r").replace("\n", "\\n")
+
+
+def unescape_string(value):
+    """escape_string's reverse."""
+    return re.sub(r"\\(.)", lambda m: {"n": "\n", "r": "\r"}.get(m.group(1), m.group(1)), str(value or ""),
+                  flags=re.DOTALL)
+
+
+def m1d_put_block(text, block):
+    """The G-code with this plugin's block: in place of an older one, else at the end."""
+    old = re.compile("^%s$.*?^%s$\n?" % (re.escape(M1D_BLOCK_START), re.escape(M1D_BLOCK_END)), re.M | re.S)
+    text = text.replace("\r\n", "\n")
+    if old.search(text):
+        return old.sub(lambda _m: block, text, count=1)
+    return (text.rstrip("\n") + "\n" if text.strip() else "") + block
+
+
+def m1d_preset_changes(get):
+    """{key: serialized value} the M1D printer preset still needs for copy and mirror mode, {} when it is set up,
+    None when it can't be (this OrcaSlicer has no IDEX modes, or the preset has one nozzle). get(key): the
+    preset's serialized value or None."""
+    nozzles = len([v for v in re.split("[,;]", str(get("nozzle_diameter") or "")) if v.strip()])
+    if get("is_imex") is None or nozzles < 2:
+        return None
+    want = {"is_imex": "1", "imex_gantry_count": "1", "imex_tools_per_gantry": "2", "imex_tool_layout": "front-left",
+            "imex_firmware_managed_zones": "0",
+            "imex_mode_names": serialize_strings([name for name, _tools in M1D_MODES]),
+            "imex_mode_active_tools": serialize_strings([tools for _name, tools in M1D_MODES]),
+            "imex_mode_gcodes": serialize_strings(["" for _mode in M1D_MODES]),
+            # Sovol's preset counts the heads from 1; OrcaSlicer's IDEX temperatures use this number as the T
+            "physical_extruder_map": ",".join(str(n) for n in range(nozzles))}
+    plain = lambda value: re.sub(r'["\s]', "", str(value or ""))
+    changes = {key: value for key, value in want.items() if plain(get(key)) != plain(value)}
+    for key, block in (("machine_start_gcode", M1D_START_BLOCK), ("machine_end_gcode", M1D_END_BLOCK)):
+        old = unescape_string(get(key))
+        new = m1d_put_block(old, block)
+        if new != old.replace("\r\n", "\n"):
+            changes[key] = escape_string(new)
+    if "is_imex" in changes:  # later the user's own clearance stays
+        changes["imex_nozzle_clearance_x"] = M1D_CLEARANCE
+    return changes
+
+
+def m1d_preset_state(bundle, info):
+    """"" (not an M1D preset, or SovolSlicer, which has the modes), "setup", "ready" or "old". UI thread."""
+    try:
+        if not is_m1d_printer(info):
+            return ""
+        process = bundle.prints.edited_preset()
+        if process and process.config_value("m1d_print_mode") is not None:
+            return ""
+        changes = m1d_preset_changes(bundle.printers.edited_preset().config_value)
+        return "old" if changes is None else "setup" if changes else "ready"
+    except Exception:
+        return ""
+
+
+def run_m1d_setup(changes):
+    """Worker job: write changes into the selected printer preset as an unsaved edit."""
+    try:
+        transaction = orca.host.preset.printer.begin_update("")
+        for key, value in changes.items():
+            transaction.set(key, value)
+        transaction.commit()
+    except Exception as error:
+        log_event("info", "m1d_setup_failed", error=str(error))
+        return {"m1d_note": "Could not change the printer preset: %s" % error, "m1d_done": True}
+    log_event("info", "m1d_setup", keys=sorted(changes))
+    return {"m1d": "ready", "m1d_done": True,
+            "m1d_note": "Done, as an unsaved edit. Save the printer preset to keep it."}
+
+
 def export_step_state(settings, info):
     """The tab's export step fields: the warning, the step picked for this printer, the choices, auto-add."""
     step = export_step_pick(settings, info)
     return {"export_warning": export_step_warning(info, settings[EXPORT_KEY], step), "export_step": step,
             "export_step_names": export_step_names(info.get("printer_model") or ""),
-            "export_step_auto": settings[EXPORT_STEP_AUTO]}
+            "export_step_auto": settings[EXPORT_STEP_AUTO], "m1d": info.get("m1d") or ""}
 # What a lane is on each printer, and whether the export window offers Auto PA (per head, before the print).
 EXPORT_LANE_WORDS = {"ad5x": "Slot"}
 EXPORT_AUTO_PA = ("u1", "c5")
@@ -3607,6 +3740,7 @@ def klipper_retool_list(raw, moves, nfil, amount):
     file uses, the ones that stay too). A place a tool left keeps its old value unless a tool moves there;
     amounts (filament used, cost) leave 0 there and add up when two tools land on one head (else the
     lower tool's value wins)."""
+    moves = {old: new for old, new in moves.items() if old < nfil}  # the M1D's right head may have no entry
     sep = ";" if ";" in raw or "," not in raw else ","
     items = [v.strip() for v in raw.split(sep)]
     if len(items) != nfil:
@@ -3639,12 +3773,13 @@ def klipper_retool_list(raw, moves, nfil, amount):
 #   ; M1D_MIX_COMPONENTS: ...                mixed filaments (sublayers of two or three tools)
 M1D_MODE_LINE = re.compile(r"^;\s*print_mode\s*[:=]\s*([\w-]+)", re.IGNORECASE)
 M1D_SELECTED_LINE = re.compile(r"^(;\s*m1d_selected_extruder\s*=\s*)(\d+)(\s*)$")
+M1D_SELECTED_NOTE = re.compile(r"^(;\s*selected[_ ]extruder:\s*T?)(\d+)(\s*)$", re.IGNORECASE)
 M1D_MIX_LINE = re.compile(r"^;\s*M1D_MIX_COMPONENTS:\s*(\S.*?)\s*$")
 # A line naming an extruder or heater object. On the M1D (heads sharing an extruder) heads 1-6 are
 # flexible_extruder with heater Nozzle_<n>, so such a line can't be moved to another head by its number.
 SHARED_NAME = re.compile(r"\b(?:EXTRUDER|HEATER|SENSOR)\s*=\s*['\"]?(?:heater_generic\s+)?"
                          r"(extruder\d*|flexible_extruder|Nozzle_\d+)\b", re.IGNORECASE)
-# OrcaSlicer's per-head printable areas: "; extruder_printable_area = 0x0,300x0,300x300,0x300;60x0,..."
+# OrcaSlicer's per-head printable areas: "; extruder_printable_area = 0x0,300x0,300x300,0x300#60x0,..."
 AREA_LINE = re.compile(r"^;\s*extruder_printable_area\s*=\s*(.*?)\s*$")
 MOVE_LINE = re.compile(r"^\s*G[0-3](?![0-9.])", re.IGNORECASE)
 AREA_SLACK = 0.5  # mm: rounding in the file's coordinates
@@ -3652,14 +3787,15 @@ AREA_SLACK = 0.5  # mm: rounding in the file's coordinates
 
 def klipper_head_areas(lines):
     """[(x min, y min, x max, y max) per head, T0 first] from the file's extruder_printable_area, [] when the
-    file has none (most printers: every head reaches the whole bed)."""
+    file has none (most printers: every head reaches the whole bed). OrcaSlicer and SovolSlicer put # between
+    the heads; ; is read too."""
     found = None
     for line in lines:
         m = AREA_LINE.match(line)
         if m:
             found = m.group(1)
     areas = []
-    for group in (found or "").strip('"').split(";"):
+    for group in re.split("[#;]", (found or "").strip('"')):
         try:
             points = [tuple(float(v) for v in p.strip().split("x")) for p in group.split(",") if p.strip()]
             xs, ys = [p[0] for p in points], [p[1] for p in points]
@@ -3775,18 +3911,20 @@ def klipper_retool_problems(lines, moves, heads=None, shared=False):
     return problems
 
 
-def klipper_retool(lines, moves):
+def klipper_retool(lines, moves, used=None):
     """Send each tool to another head (moves: {old tool: new tool}, a tool left out stays). Rewrites T<n>
     commands, M104/M109 T<n>, TOOL=/T= parameters, EXTRUDER=/HEATER=extruder<n>, the per-filament
     config lists (filament_map's values name the new head) and the M1D's m1d_selected_extruder, so the
     file and its metadata agree. Comments are kept as they are. Check klipper_retool_problems first.
-    Returns lines."""
+    used: the tools the file prints with, when its filament amounts don't show them all (the M1D's copy and
+    mirror files). Returns lines."""
     every = {int(old): int(new) for old, new in moves.items()}  # the config lists need the tools that stay too
     moves = {old: new for old, new in every.items() if old != new}
     if not moves:
         return lines
     nfil = len(kiln_config_list(lines, "filament_colour"))
-    used = {t["tool"] for t in gcode_tools(lines)} or set(every)
+    used = used or {t["tool"] for t in gcode_tools(lines)} or set(every)
+    multi = any(m and m.group(1).upper().startswith("MULTI") for m in map(M1D_MODE_LINE.match, lines))
     _value, base = m1d_selected(lines, used)
 
     def tool(m):
@@ -3826,6 +3964,9 @@ def klipper_retool(lines, moves):
             if m and base is not None:
                 tool_n = int(m.group(2)) - base
                 line = m.group(1) + str(moves.get(tool_n, tool_n) + base) + line[m.end(2):]
+            m = None if multi else M1D_SELECTED_NOTE.match(line.rstrip("\r\n"))
+            if m:  # "; SELECTED_EXTRUDER: 1", "; Selected extruder: T1": the tool number
+                line = tool(m) + line[m.end(2):]
             out.append(line)
             continue
         code, sep, comment = line.partition(";")
@@ -3839,6 +3980,132 @@ def klipper_retool(lines, moves):
         code = RETOOL_EXTRUDER.sub(extruder, code)
         out.append(code + sep + comment + end)
     return out
+
+
+# The Sovol M1D's copy and mirror files, from SovolSlicer or from OrcaSlicer with the preset the LaneTag tab
+# sets up (M1D_START_BLOCK): "T<n>" picks the right head, then COPY_PRINT or MIRROR_PRINT couples it to the
+# fixed left head T0. The file's moves are the left head's from there on.
+M1D_DUAL_MACRO = re.compile(r"^\s*(COPY|MIRROR)_PRINT\s*(?:;.*)?$", re.IGNORECASE)
+M1D_DOCKED = range(1, 7)  # the heads that can print on the right
+# How far right the left head may go. Copy: the right head prints 180 mm further right and reaches X 360, and
+# a wider part would run into its copy. Mirror: Klipper keeps the carriages safe_distance (65 mm) apart, so
+# each stops 32.5 mm before the middle (X 180); less rounding.
+M1D_DUAL_LIMIT = {"copy": 180.0, "mirror": 147.0}
+M1D_PA_LINE = re.compile(r"^\s*SET_PRESSURE_ADVANCE\b", re.IGNORECASE)
+M1D_PA_EXTRUDER = re.compile(r"(\bEXTRUDER\s*=\s*)(\w+)", re.IGNORECASE)
+M1D_TEMP_LINE = re.compile(r"^\s*M10[49]\b", re.IGNORECASE)
+IMEX_TEMP_NOTE = "set IMEX tool temperature"  # OrcaSlicer's comment on a copy/mirror file's temperatures
+
+
+def m1d_dual(lines):
+    """{"mode": "copy" or "mirror", "right": the right head (None: none picked), "at": the macro's line} of an
+    M1D copy or mirror file, else None."""
+    tool = None
+    for i, line in enumerate(lines):
+        if line.startswith(";"):
+            if line.startswith(";LAYER_CHANGE"):
+                return None
+            continue
+        m = RETOOL_TCMD.match(line)
+        if m:
+            tool = int(m.group(2))
+            continue
+        m = M1D_DUAL_MACRO.match(line)
+        if m:
+            return {"mode": m.group(1).lower(), "right": tool if tool in M1D_DOCKED else None, "at": i}
+    return None
+
+
+def m1d_prepare(lines):
+    """Make an M1D copy or mirror file printable; returns (lines, problems), any other file unchanged.
+    OrcaSlicer names the right head's extruder extruder1, which the M1D doesn't have (flexible_extruder prints
+    for all six docked heads): Klipper would stop the print there. With one filament in the project it leaves
+    the right head's later temperature and pressure advance out: they become the left head's. The mode lines
+    the printer reads are added when missing. Problems: no right head, or a part too wide for the mode."""
+    dual = m1d_dual(lines)
+    if not dual:
+        return lines, []
+    mode, right, at = dual["mode"], dual["right"], dual["at"]
+    if right is None:
+        return lines, ["the file starts %s mode without picking a right head (T1-T6) first" % mode]
+    box = klipper_tool_boxes(["T0\n"] + [line for line in lines[at + 1:] if not RETOOL_TCMD.match(line)]).get(0)
+    limit = M1D_DUAL_LIMIT[mode]
+    if box and box[2] > limit + AREA_SLACK:
+        return lines, ["the part is too wide for %s mode, or too far right: the left head goes to X %g, and "
+                       "only X 0-%g is free (%s). Move it to the left side of the plate or make it narrower"
+                       % (mode, box[2], limit, "the copy starts 180 mm further right" if mode == "copy" else
+                          "the two heads would meet in the middle")]
+    ours = any(line.startswith(M1D_BLOCK_START) for line in lines[:at])
+    out, temps, advance = lines[:at + 1], [], []  # temps, advance: (index in out, is it the right head's)
+    for line in lines[at + 1:]:
+        code = "" if line.startswith(";") else line.split(";", 1)[0]
+        if M1D_PA_LINE.match(code):
+            m = M1D_PA_EXTRUDER.search(code)
+            name = m.group(2).lower() if m else "extruder"
+            if m and re.match(r"extruder[1-9]\d*$", name):
+                line, name = line[:m.start(2)] + "flexible_extruder" + line[m.end(2):], "flexible_extruder"
+            advance.append((len(out), name == "flexible_extruder"))
+        elif M1D_TEMP_LINE.match(code):
+            m = RETOOL_TEMP.match(code)
+            temps.append((len(out), bool(m) and int(m.group(2)) != 0))
+        out.append(line)
+    if ours:
+        extra = {}
+        if not any(is_right for _i, is_right in temps):
+            for i, _right in temps:
+                code, sep, note = out[i].rstrip("\r\n").partition(";")
+                m = RETOOL_TEMP.match(code)
+                extra[i] = (m.group(1) + str(right) + code[m.end(2):] if m else
+                            "%s T%d%s" % (code.rstrip(), right, " " if sep else "")) + sep + note
+        if not any(is_right for _i, is_right in advance):
+            for i, _right in advance:
+                code, sep, note = out[i].rstrip("\r\n").partition(";")
+                m = M1D_PA_EXTRUDER.search(code)
+                extra[i] = (code[:m.start(2)] + "flexible_extruder" + code[m.end(2):] if m else
+                            code.rstrip() + " EXTRUDER=flexible_extruder") + sep + note
+        for i in sorted(extra, reverse=True):
+            out.insert(i + 1, extra[i] + ("\r\n" if out[i].endswith("\r\n") else "\n"))
+    newline = "\r\n" if lines[at].endswith("\r\n") else "\n"
+    if not any(re.match(r";\s*print_mode\s*=", line, re.IGNORECASE) for line in out):
+        end = max((i for i, line in enumerate(out) if re.match(r"\s*END_PRINT\b", line, re.IGNORECASE)),
+                  default=len(out) - 1)
+        out.insert(end + 1, "; print_mode = %s_PRINT%s" % (mode.upper(), newline))
+    if not any(re.match(r";\s*print_mode\s*:", line, re.IGNORECASE) for line in out[:at]):
+        out.insert(at, "; PRINT_MODE: %s%s" % (mode.upper(), newline))
+    return out, []
+
+
+def m1d_prepare_file(path):
+    """m1d_prepare for the file at path; returns (changed, problems)."""
+    with open(path, "r", encoding="utf-8", errors="replace", newline="") as handle:
+        lines = handle.readlines()
+    out, problems = m1d_prepare(lines)
+    changed = not problems and out != lines
+    if changed:
+        with open(path, "w", encoding="utf-8", newline="") as handle:
+            handle.writelines(out)
+    return changed, problems
+
+
+def m1d_dual_rows(lines, dual, lanes):
+    """The export window's two rows of a copy or mirror file: the fixed left head T0, and the right head, which
+    can be any docked head. None when another tool prints too. The file counts the filament once, for the left
+    head (SovolSlicer) or the right one (OrcaSlicer, which follows the T<n> before the macro); each uses that."""
+    used = gcode_tools(lines)
+    if not used or not {t["tool"] for t in used} <= {0, dual["right"]}:
+        return None
+    tail = lines[-GCODE_TAIL_LINES:]
+    types, colors = gcode_values(tail, "filament_type"), gcode_values(tail, "filament_colour")
+
+    def slot(tool):  # a project with one filament slot prints it from both heads
+        return dict(used[0], slot=tool + 1, tool=tool, type=types[min(tool, len(types) - 1)] if types else "",
+                    color=normalize_color(colors[min(tool, len(colors) - 1)]) if colors else "")
+    left = plan_map([slot(0)], [lane for lane in lanes if lane["lane"] == 1])[0]
+    left.update(lane=1, fixed=True, lanes=[1], label="Left head (T0)")
+    docked = [lane for lane in lanes if lane["lane"] - 1 in M1D_DOCKED]
+    row = plan_map([slot(dual["right"])], docked)[0]
+    row.update(lanes=[lane["lane"] for lane in docked], label="Right head")
+    return [left, row]
 
 
 def klipper_head_lane(moonraker):
@@ -3947,8 +4214,10 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
     choices["timelapse"] = bool(frames)
     timelapse = extras["timelapse"] or {}
     lanes = [dict(lane) for lane in info["lanes"]]
-    tools = plan_map(gcode_tools(lines), lanes)
-    if info.get("heads"):  # heads that can't reach all of a tool's moves (the M1D's T0 vs T1-T6)
+    dual = m1d_dual(lines) if info.get("shared_extruder") else None
+    rows = m1d_dual_rows(lines, dual, lanes) if dual else None
+    tools = rows or plan_map(gcode_tools(lines), lanes)
+    if info.get("heads") and not rows:  # heads that can't reach all of a tool's moves (the M1D's T0 vs T1-T6)
         areas, boxes = klipper_head_areas(lines), klipper_tool_boxes(lines)
         for lane in lanes:
             if lane["lane"] - 1 < len(areas):
@@ -3969,7 +4238,7 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
             "timelapse_off": timelapse.get("enabled") is False, "timelapse_start": bool(frames),
             "timelapse_note": "hyperlapse mode: frames on a timer, layer frames ignored"
             if timelapse.get("mode") == "hyperlapse" else "", "thumbnail": gcode_thumbnail(lines),
-            "tools": tools, "lanes": lanes, "choices": choices,
+            "tools": tools, "lanes": lanes, "choices": choices, "dual": dual if rows else None,
             "print_setup": True, "info": info}, backup_info(moonraker) if info["afc"] else None)
 
 
@@ -4019,7 +4288,15 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
         original = handle.readlines()
     lines = kiln_strip_previous(original)
     title = title or os.path.basename(path)
+    if platform == "klipper":
+        lines, problems = m1d_prepare(lines)
+        if problems:
+            return False, "; ".join(problems), None
     info = kiln_printer(moonraker, objects, platform)
+    if info.get("shared_extruder") and not m1d_dual(lines) and any(IMEX_TEMP_NOTE in line for line in lines):
+        return False, ("the file is sliced for two heads at once, but its start G-code never switches the "
+                       "printer to copy or mirror mode: set up the printer preset on the LaneTag tab "
+                       "(Sovol M1D copy and mirror), then slice again"), None
     renamed = {}
     if platform == "kiln":
         tools = [t["tool"] for t in gcode_tools(lines)]
@@ -4115,7 +4392,15 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
             problems = ["T%d: no head picked" % t for t in tools if not picks.get(t)]
             problems += ["T%d: head T%d is not on the printer" % (t, picks[t] - 1) for t in tools
                          if picks.get(t) and picks[t] - 1 not in heads]
-            if not problems:
+            dual = job.get("dual")
+            problems += ["T%d: head T%d can't print there in %s mode" % (row["tool"], picks[row["tool"]] - 1,
+                                                                         dual["mode"])
+                         for row in job["tools"] if dual and picks.get(row["tool"], 0) not in [0] + row["lanes"]]
+            if not problems and dual:
+                if picks.get(dual["right"], 0) - 1 not in (-1, dual["right"]) and any(
+                        M1D_MIX_LINE.match(line) for line in lines):
+                    problems = ["the file has mixed filaments (M1D_MIX_COMPONENTS): its heads can't be changed"]
+            elif not problems:
                 problems = klipper_retool_problems(lines, {t: picks[t] - 1 for t in tools if picks.get(t)},
                                                    shared=job["info"].get("shared_extruder", False))
         else:  # one toolhead: every tool prints from it, nothing to map
@@ -4140,9 +4425,12 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
             if runout:
                 text += backup_text(backups, job["lanes"], word)
         elif heads:
-            lines = klipper_retool(lines, {t: picks[t] - 1 for t in tools if picks.get(t)})
+            lines = klipper_retool(lines, {t: picks[t] - 1 for t in tools if picks.get(t)},
+                                   {0, job["dual"]["right"]} if job.get("dual") else None)
             text = ", ".join("T%d->head T%d" % (t, lane - 1) for t, lane in sorted(picks.items())) or \
                 "heads: filament not known, tools not moved"
+            if job.get("dual"):
+                text = "%s mode, %s" % (job["dual"]["mode"], text)
         else:
             head = job["lanes"][0] if job["lanes"] else {}
             text = "one toolhead: %s" % (head.get("spool_name") or head.get("material") or "spool not known, not checked")
@@ -4354,7 +4642,8 @@ function choices(){return {bed_level:$('bed_level').checked,timelapse:$('timelap
 function render(){
  if(!job)return;
  $('title').textContent=job.title;
- $('facts').textContent=job.tools.length+' tool'+(job.tools.length>1?'s':'')+' → '+(job.printer_name||'Snapmaker U1')+' '+job.printer;
+ $('facts').textContent=(job.dual?job.dual.mode[0].toUpperCase()+job.dual.mode.slice(1)+' mode, two heads':
+  job.tools.length+' tool'+(job.tools.length>1?'s':''))+' → '+(job.printer_name||'Snapmaker U1')+' '+job.printer;
  if(job.thumbnail){$('thumb').src=job.thumbnail;$('thumb').hidden=false;}
  laneChips();
  const rows=$('rows');rows.replaceChildren();
@@ -4362,13 +4651,13 @@ function render(){
  let ok=true;
  for(const f of job.tools){
   const t=String(f.tool),row=el('div','row'),tool=el('div','tool'),info=el('div');
-  info.append(el('div','t','T'+f.tool),el('div','sub',(f.type||'?')+(f.color?' '+f.color:'')+
+  info.append(el('div','t',f.label||'T'+f.tool),el('div','sub',(f.type||'?')+(f.color?' '+f.color:'')+
    (f.grams!=null?' · '+f.grams.toFixed(1)+' g':'')));
   tool.append(sw(f.color),info);
   const pick=el('div','pick'),s=el('select');
   const none=el('option',null,'Choose...');none.value='';s.append(none);
-  for(const l of job.lanes)s.append(laneOpt(l,!l.loaded&&!l.unknown));
-  s.value=sel[t]?String(sel[t]):'';s.disabled=busy;
+  for(const l of job.lanes)if(!f.lanes||f.lanes.includes(l.lane))s.append(laneOpt(l,!l.loaded&&!l.unknown));
+  s.value=sel[t]?String(sel[t]):'';s.disabled=busy||!!f.fixed;
   s.onchange=()=>{sel[t]=s.value?Number(s.value):null;render();};
   const cur=sel[t]?lane(sel[t]):null;pick.append(sw(cur&&cur.color),s);
   let bk=null,bkRow=null;
@@ -4838,6 +5127,17 @@ as an unsaved edit whenever you select it.</p>
 <div class="status" id="stepStatus"></div>
 </div>
 
+<div class="sec" id="m1dSec" hidden>
+<h3>Sovol M1D copy and mirror</h3>
+<p class="note">Sets up the selected printer preset for OrcaSlicer's copy and mirror modes: the left head (T0) and a
+right head (T1-T6) print the same part at once. Then pick the IDEX/IQEX Print Mode, put the right head's
+filament in slot 2 and the part on the left half of the plate. The LaneTag Klipper export step has to be in the
+process preset: it lets you pick the right head, and without it a filament with pressure advance stops the print
+at the start. The button also adds the nozzle heating a normal print needs before its first layer. <b>Experimental: not printed yet, so watch the first print.</b></p>
+<div class="row"><button id="m1dSetup">Set up copy and mirror</button></div>
+<div class="status" id="m1dStatus"></div>
+</div>
+
 <div class="sec" data-needs="spoolman" data-title="Material map">
 <h3>Material map</h3>
 <p class="note">For spools with no orca_preset field and no preset matching their name: pick Spoolman's material
@@ -5043,6 +5343,22 @@ $('stepAdd').onclick = () => {
   $('stepAdd').disabled = true;
   orca.postMessage({command: 'process_steps_add', names: names});
 };
+const M1D_TEXT = {setup: 'This printer preset is not set up yet.', ready: 'This printer preset is set up.',
+  old: 'This needs an OrcaSlicer with IDEX modes and a printer preset with the M1D\'s seven nozzles.'};
+$('m1dSetup').onclick = () => {
+  $('m1dSetup').disabled = true;
+  $('m1dStatus').textContent = 'Changing the printer preset...';
+  orca.postMessage({command: 'm1d_setup'});
+};
+function renderM1d(m) {
+  if (m.m1d !== undefined && $('m1dSec').dataset.state !== m.m1d) {
+    $('m1dSec').dataset.state = m.m1d;
+    $('m1dSec').hidden = !m.m1d;
+    $('m1dStatus').textContent = M1D_TEXT[m.m1d] || '';
+  }
+  if (m.m1d !== undefined || m.m1d_done) $('m1dSetup').disabled = $('m1dSec').dataset.state !== 'setup';
+  if (m.m1d_note !== undefined) $('m1dStatus').textContent = m.m1d_note;
+}
 function renderSteps(rows) {
   const words = {has: 'has it', other: 'only a step for another printer', none: 'none'};
   $('stepTable').hidden = !rows.length;
@@ -5584,6 +5900,7 @@ orca.onMessage(m => {
   if (m.step_auto_note !== undefined) $('stepAutoNote').textContent = m.step_auto_note;
   if (m.process_steps !== undefined) renderSteps(m.process_steps);
   if (m.step_note !== undefined) $('stepStatus').textContent = m.step_note;
+  renderM1d(m);
   if (m.export_warning !== undefined) {
     $('exportWarn').textContent = m.export_warning;
     $('exportWarn').style.display = m.export_warning ? '' : 'none';
@@ -8157,6 +8474,13 @@ if orca is not None:
                                     process_steps=process_step_rows(presets, info, step), step_note=note))
                     if command == "save_export_step_auto":
                         STEP_AUTO_ADD.check(bundle, settings, info, self._post)
+                elif command == "m1d_setup":
+                    info = printer_info(bundle)
+                    if info.get("m1d") != "setup":
+                        self._post({"m1d": info.get("m1d") or "", "m1d_done": True, "m1d_note": "Nothing to change."})
+                    else:
+                        changes = m1d_preset_changes(bundle.printers.edited_preset().config_value)
+                        WORKER.submit(lambda worker: run_m1d_setup(changes), self._post)
                 elif command == "material_presets":
                     self._post({"material_presets": material_presets(preset_snapshot(bundle))})
                 elif command == "caps":
@@ -8376,6 +8700,15 @@ if orca is not None:
             settings = load_settings()
             matches = {"u1": is_u1_printer, "zmod": is_zmod_printer, "kiln": is_kiln_printer,
                        "klipper": lambda model: True}[printer]
+            kept = "file unchanged"
+            if printer == "klipper":  # also with the window off or the printer offline: without this an M1D
+                # copy or mirror file from OrcaSlicer stops at its first pressure advance line
+                changed, problems = m1d_prepare_file(ctx.gcode_path)
+                if problems:
+                    return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError,
+                                                        "LaneTag: " + "; ".join(problems))
+                if changed:
+                    kept = "heads not picked, only the copy/mirror lines fixed"
             if settings[EXPORT_KEY] == "off" or not matches(ctx.config_value("printer_model")):
                 return orca.ExecutionResult.success()
             host = cfg["printer_url"] or (ctx.config_value("print_host") or "").strip()
@@ -8384,7 +8717,7 @@ if orca is not None:
                 text = "no printer host (printer preset connection, or printer_url in the step's Config)"
                 if offline:
                     return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "LaneTag: " + text)
-                return orca.ExecutionResult.success("LaneTag: %s, file unchanged" % text)
+                return orca.ExecutionResult.success("LaneTag: %s, %s" % (text, kept))
             try:
                 moonraker = Moonraker.find(export_hosts(host), cfg["timeout"])
             except RuntimeError as error:
@@ -8392,7 +8725,7 @@ if orca is not None:
                 if offline:
                     return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError,
                                                         "LaneTag: printer not reached (%s)" % error)
-                return orca.ExecutionResult.success("LaneTag: printer not reached (%s), file unchanged" % error)
+                return orca.ExecutionResult.success("LaneTag: printer not reached (%s), %s" % (error, kept))
             objects = []
             if printer == "u1":
                 printer = "u1" if map_target(moonraker) == "u1" else None

@@ -364,7 +364,7 @@ class KlipperHeadsTest(unittest.TestCase):
 
 
 # A Sovol M1D file (SovolSlicer): T0 = the fixed head (X 0-300), T1-T6 docked heads (X 60-360).
-M1D_AREAS = ";".join(["0x0,300x0,300x300,0x300"] + ["60x0,360x0,360x300,60x300"] * 6)
+M1D_AREAS = "#".join(["0x0,300x0,300x300,0x300"] + ["60x0,360x0,360x300,60x300"] * 6)
 
 
 def m1d_gcode(mode="MULTI", x0=150, x1=150, selected=None, mix=False):
@@ -388,6 +388,8 @@ class M1DRetoolTest(unittest.TestCase):
     def test_areas_and_boxes(self):
         lines = self.lines()
         self.assertEqual(osp.klipper_head_areas(lines)[:2], [(0, 0, 300, 300), (60, 0, 360, 300)])
+        self.assertEqual(osp.klipper_head_areas([line.replace("#60x0", ";60x0") for line in lines]),
+                         osp.klipper_head_areas(lines))
         boxes = osp.klipper_tool_boxes(lines)
         self.assertEqual(boxes[0], (10, 20, 150, 30))  # the G91 Z hop is skipped
         self.assertEqual(boxes[1], (150, 40, 200, 50))
@@ -440,6 +442,195 @@ class M1DRetoolTest(unittest.TestCase):
     def test_selected_extruder_unknown_refused(self):
         self.assertIn("m1d_selected_extruder = 6", osp.klipper_retool_problems(
             self.lines(x0=100, selected=6), {1: 4})[0])
+
+
+def dual_gcode(mode="COPY", x1=100, orca=True, filaments=2, right=1, mode_lines=True):
+    """A Sovol M1D copy or mirror file: the lines OrcaSlicer 2.5.4 (with the plugin's preset) or SovolSlicer
+    2.5.1 wrote for a real slice, moves shortened."""
+    two = filaments > 1
+    note = "set IMEX tool temperature" if orca else "set nozzle temperature"
+    head = "; HEADER_BLOCK_START\n; HEADER_BLOCK_END\nM140 S55\nG28\nSTART_PRINT\n"
+    head += "; LaneTag M1D start\n" if orca else ""
+    head += "M400\n" + ("; PRINT_MODE: %s\n" % mode if mode_lines else "") + "; SELECTED_EXTRUDER: %d\n" % right
+    head += "T0\nM104 T0 S220\nM104 T{0} S235\nM109 T{0} S235\nM109 T0 S220\nT{0}\n{1}_PRINT\nM400\n".format(right, mode)
+    head += "; LaneTag M1D end\n" if orca else ""
+    if orca:
+        head += "SET_PRESSURE_ADVANCE ADVANCE=0.031 EXTRUDER=extruder; Override pressure advance value\n"
+        head += "SET_PRESSURE_ADVANCE ADVANCE=0.044 EXTRUDER=extruder1; Override pressure advance value\n" * two
+    body = "G90\n;LAYER_CHANGE\nG1 X10 Y20 E1\nG1 X%g Y40 E1\n;LAYER_CHANGE\nM104 S215 T0 ; %s\n" % (x1, note)
+    body += "M104 S230 T%d ; %s\n" % (right, note) if two else ""
+    tail = "END_PRINT\n; Selected extruder: T%d\n" % right
+    tail += "; print_mode = %s_PRINT\n" % mode if mode_lines else ""
+    grams, colors = (("0.00, 1.26" if orca else "1.26, 0.00"), "#D01010;#000000") if two else ("1.26", "#D01010")
+    tail += ("; filament used [g] = %s\n; CONFIG_BLOCK_START\n; filament_colour = %s\n; filament_type = %s\n"
+             "; extruder_printable_area = %s\n%s; CONFIG_BLOCK_END\n"
+             % (grams, colors, "PLA;PETG" if two else "PLA", M1D_AREAS,
+                "" if orca else "; m1d_print_mode = 1\n; m1d_selected_extruder = %d\n" % right))
+    return head + body + tail
+
+
+class M1DDualTest(unittest.TestCase):
+    tearDown, read, export = KlipperExportTest.tearDown, KlipperExportTest.read, KlipperExportTest.export
+    LANES = {0: 7, 1: 7, 4: 8}  # red PLA on T0 and T1, black PETG on T4
+
+    def setUp(self):
+        KlipperExportTest.setUp(self)
+        self.write(dual_gcode())
+
+    def write(self, text):
+        with open(self.path, "w", newline="") as handle:
+            handle.write(text)
+
+    def test_window_rows(self):
+        for orca in (True, False):
+            self.write(dual_gcode(orca=orca))
+            seen = []
+            self.export(SovolM1DMoonraker(self.LANES), review=lambda job, refresh: seen.append(job) or ("cancel", ""))
+            left, right = seen[0]["tools"]
+            self.assertEqual((left["tool"], left["lane"], left["lanes"], left["fixed"], left["type"]),
+                             (0, 1, [1], True, "PLA"))
+            self.assertEqual((right["tool"], right["lane"], right["lanes"], right["type"], right["grams"]),
+                             (1, 5, [2, 3, 4, 5, 6, 7], "PETG", 1.26))
+            self.assertEqual(seen[0]["dual"]["mode"], "copy")
+
+    def test_right_head_moves(self):
+        for mode in ("COPY", "MIRROR"):
+            self.write(dual_gcode(mode))
+            ok, text, _ = self.export(SovolM1DMoonraker(self.LANES))
+            self.assertTrue(ok, text)
+            self.assertIn("%s mode, T0->head T0, T1->head T4" % mode.lower(), text)
+            body = self.read()
+            for want in ("; SELECTED_EXTRUDER: 4\n", "M104 T4 S235\n", "M109 T4 S235\n", "\nT4\n%s_PRINT\n" % mode,
+                         "ADVANCE=0.044 EXTRUDER=flexible_extruder;", "ADVANCE=0.031 EXTRUDER=extruder;",
+                         "M104 S230 T4 ;", "M104 S215 T0 ;", "; Selected extruder: T4\n",
+                         "; print_mode = %s_PRINT\n" % mode):
+                self.assertIn(want, body)
+            self.assertNotIn("extruder1", body)
+            self.assertNotIn("T1", body)
+
+    def test_exporting_again_moves_the_head_again(self):
+        self.export(SovolM1DMoonraker(self.LANES))
+        ok, text, _ = self.export(SovolM1DMoonraker(self.LANES),
+                                  review=lambda job, refresh: ("apply", {"map": {"0": 1, "4": 2}}))
+        self.assertTrue(ok, text)
+        self.assertIn("\nT1\nCOPY_PRINT\n", self.read())
+
+    def test_sovolslicer_file(self):
+        self.write(dual_gcode(orca=False))
+        ok, text, _ = self.export(SovolM1DMoonraker({}))  # nothing known: the file as sliced
+        self.assertTrue(ok, text)
+        self.assertEqual(self.read(), dual_gcode(orca=False))
+        self.export(SovolM1DMoonraker(self.LANES))
+        self.assertIn("; m1d_selected_extruder = 4\n", self.read())
+
+    def test_left_head_and_wrong_side_refused(self):
+        for picks in ({"0": 2, "1": 5}, {"0": 1, "1": 1}):
+            ok, text, _ = self.export(SovolM1DMoonraker(self.LANES), review=lambda job, refresh: ("apply", {"map": picks}))
+            self.assertFalse(ok)
+            self.assertIn("in copy mode", text)
+        self.assertEqual(self.read(), dual_gcode())
+
+    def test_skip_still_fixes_the_extruder_name(self):
+        ok, text, _ = self.export(SovolM1DMoonraker(self.LANES), review=lambda job, refresh: ("skip", {}))
+        self.assertTrue(ok, text)
+        self.assertEqual(self.read(), dual_gcode().replace("EXTRUDER=extruder1", "EXTRUDER=flexible_extruder"))
+
+    def test_one_filament_project(self):
+        self.write(dual_gcode(filaments=1))
+        ok, text, _ = self.export(SovolM1DMoonraker({0: 7, 3: 7}))
+        self.assertTrue(ok, text)
+        body = self.read()
+        self.assertIn("M104 S215 T0 ; set IMEX tool temperature\nM104 S215 T3 ; set IMEX tool temperature\n", body)
+        self.assertIn("ADVANCE=0.031 EXTRUDER=flexible_extruder;", body)
+
+    def test_too_wide(self):
+        for mode, fits, wide in (("COPY", 180, 182), ("MIRROR", 140, 150)):
+            self.assertEqual(osp.m1d_prepare(dual_gcode(mode, x1=fits).splitlines(True))[1], [])
+            self.write(dual_gcode(mode, x1=wide))
+            ok, text, _ = self.export(SovolM1DMoonraker(self.LANES))
+            self.assertFalse(ok)
+            self.assertIn("too wide for %s mode" % mode.lower(), text)
+            self.assertEqual(self.read(), dual_gcode(mode, x1=wide))
+
+    def test_missing_mode_lines_are_added_once(self):
+        out, problems = osp.m1d_prepare(dual_gcode("MIRROR", mode_lines=False).splitlines(True))
+        self.assertEqual(problems, [])
+        text = "".join(out)
+        self.assertIn("; PRINT_MODE: MIRROR\nMIRROR_PRINT\n", text)
+        self.assertIn("END_PRINT\n; print_mode = MIRROR_PRINT\n", text)
+        self.assertEqual(osp.m1d_prepare(out)[0], out)
+
+    def test_no_right_head(self):
+        text = dual_gcode().replace("\nT1\nCOPY_PRINT", "\nCOPY_PRINT")
+        self.assertIn("without picking a right head", osp.m1d_prepare(text.splitlines(True))[1][0])
+
+    def test_preset_not_set_up(self):
+        text = dual_gcode().replace("\nCOPY_PRINT\n", "\n")
+        self.write(text)
+        ok, message, _ = self.export(SovolM1DMoonraker(self.LANES))
+        self.assertFalse(ok)
+        self.assertIn("never switches the printer", message)
+
+    def test_file_fix_without_the_printer(self):
+        self.assertEqual(osp.m1d_prepare_file(self.path), (True, []))
+        self.assertNotIn("extruder1", self.read())
+        self.assertEqual(osp.m1d_prepare_file(self.path), (False, []))
+        self.write(GCODE)
+        self.assertEqual(osp.m1d_prepare_file(self.path), (False, []))
+        self.assertEqual(self.read(), GCODE)
+
+
+class M1DPresetTest(unittest.TestCase):
+    START = 'M140 S[bed_temperature_initial_layer_single]\nG28\nSTART_PRINT ; "level"\\n'
+
+    def preset(self, **changes):
+        values = {"is_imex": "0", "nozzle_diameter": ",".join(["0.4"] * 7), "imex_gantry_count": "1",
+                  "imex_tools_per_gantry": "2", "imex_tool_layout": "front-left", "imex_firmware_managed_zones": "0",
+                  "imex_mode_names": "", "imex_mode_active_tools": "", "imex_mode_gcodes": "",
+                  "physical_extruder_map": "1,2,3,4,5,6,7", "imex_nozzle_clearance_x": "30",
+                  "machine_start_gcode": osp.escape_string(self.START), "machine_end_gcode": "END_PRINT"}
+        return dict(values, **changes)
+
+    def test_changes_then_ready(self):
+        values = self.preset()
+        changes = osp.m1d_preset_changes(values.get)
+        self.assertEqual(changes["physical_extruder_map"], "0,1,2,3,4,5,6")
+        self.assertEqual(changes["imex_mode_active_tools"], '"0:P";"0:P,1:C";"0:P,1:M"')
+        self.assertEqual(changes["imex_nozzle_clearance_x"], "40")
+        start = osp.unescape_string(changes["machine_start_gcode"])
+        self.assertTrue(start.startswith(self.START + "\n; LaneTag M1D start\n"))
+        self.assertNotIn("\n", changes["machine_start_gcode"])
+        values.update(changes, imex_mode_gcodes=";;", imex_mode_names="primary;copy;mirror")  # as Orca reads them
+        self.assertEqual(osp.m1d_preset_changes(values.get), {})
+        values["imex_nozzle_clearance_x"] = "50"  # the user's own
+        self.assertEqual(osp.m1d_preset_changes(values.get), {})
+
+    def test_an_older_block_is_replaced(self):
+        old = "G28\n; LaneTag M1D start\nOLD\n; LaneTag M1D end\nM117 mine\n"
+        self.assertEqual(osp.m1d_put_block(old, osp.M1D_START_BLOCK), "G28\n" + osp.M1D_START_BLOCK + "M117 mine\n")
+
+    def test_unsupported(self):
+        self.assertIsNone(osp.m1d_preset_changes(self.preset(nozzle_diameter="0.4").get))
+        self.assertIsNone(osp.m1d_preset_changes(self.preset(is_imex=None).get))
+
+    def test_state(self):
+        class Preset:
+            def __init__(self, values):
+                self.config_value = values.get
+
+        class Bundle:
+            pass
+
+        def state(name, printer, process):
+            bundle = Bundle()
+            bundle.printers, bundle.prints = Bundle(), Bundle()
+            bundle.printers.edited_preset = lambda: Preset(printer)
+            bundle.prints.edited_preset = lambda: Preset(process)
+            return osp.m1d_preset_state(bundle, {"printer": name, "printer_model": ""})
+        self.assertEqual(state("Sovol M1D 0.4 nozzle", self.preset(), {}), "setup")
+        self.assertEqual(state("Sovol M1D 0.4 nozzle", self.preset(), {"m1d_print_mode": "3"}), "")  # SovolSlicer
+        self.assertEqual(state("Voron", self.preset(), {}), "")
+        self.assertEqual(state("Sovol M1D", self.preset(is_imex=None), {}), "old")
 
 
 if __name__ == "__main__":
