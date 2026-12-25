@@ -3779,6 +3779,9 @@ M1D_MIX_LINE = re.compile(r"^;\s*M1D_MIX_COMPONENTS:\s*(\S.*?)\s*$")
 # flexible_extruder with heater Nozzle_<n>, so such a line can't be moved to another head by its number.
 SHARED_NAME = re.compile(r"\b(?:EXTRUDER|HEATER|SENSOR)\s*=\s*['\"]?(?:heater_generic\s+)?"
                          r"(extruder\d*|flexible_extruder|Nozzle_\d+)\b", re.IGNORECASE)
+# SovolSlicer sets both part fans right after each tool change: fan0 cools the fixed head T0, fan1 the
+# docked heads. A tool that moves between the two takes its fan lines along.
+M1D_FAN = re.compile(r"^(\s*SET_FAN_SPEED\b.*?\bFAN=fan)([01])(?!\w)", re.IGNORECASE)
 # OrcaSlicer's per-head printable areas: "; extruder_printable_area = 0x0,300x0,300x300,0x300#60x0,..."
 AREA_LINE = re.compile(r"^;\s*extruder_printable_area\s*=\s*(.*?)\s*$")
 MOVE_LINE = re.compile(r"^\s*G[0-3](?![0-9.])", re.IGNORECASE)
@@ -3914,8 +3917,8 @@ def klipper_retool_problems(lines, moves, heads=None, shared=False):
 def klipper_retool(lines, moves, used=None):
     """Send each tool to another head (moves: {old tool: new tool}, a tool left out stays). Rewrites T<n>
     commands, M104/M109 T<n>, TOOL=/T= parameters, EXTRUDER=/HEATER=extruder<n>, the per-filament
-    config lists (filament_map's values name the new head) and the M1D's m1d_selected_extruder, so the
-    file and its metadata agree. Comments are kept as they are. Check klipper_retool_problems first.
+    config lists (filament_map's values name the new head), the M1D's m1d_selected_extruder and its two part
+    fans, so the file and its metadata agree. Comments are kept as they are. Check klipper_retool_problems first.
     used: the tools the file prints with, when its filament amounts don't show them all (the M1D's copy and
     mirror files). Returns lines."""
     every = {int(old): int(new) for old, new in moves.items()}  # the config lists need the tools that stay too
@@ -3926,6 +3929,8 @@ def klipper_retool(lines, moves, used=None):
     used = used or {t["tool"] for t in gcode_tools(lines)} or set(every)
     multi = any(m and m.group(1).upper().startswith("MULTI") for m in map(M1D_MODE_LINE.match, lines))
     _value, base = m1d_selected(lines, used)
+    m1d = any(M1D_MODE_LINE.match(line) for line in lines)
+    active = None  # the file's tool at this line
 
     def tool(m):
         n = int(m.group(2))
@@ -3974,6 +3979,11 @@ def klipper_retool(lines, moves, used=None):
         if not sep:
             stripped = code.rstrip("\r\n")
             code, end = stripped, code[len(stripped):]
+        m = RETOOL_TCMD.match(code)
+        if m:
+            active = int(m.group(2))
+        if m1d and active is not None and (active == 0) != (moves.get(active, active) == 0):
+            code = M1D_FAN.sub(lambda f: f.group(1) + str(1 - int(f.group(2))), code)
         code = RETOOL_TCMD.sub(tool, code, count=1)
         code = RETOOL_TEMP.sub(tool, code, count=1)
         code = RETOOL_PARAM.sub(tool, code)

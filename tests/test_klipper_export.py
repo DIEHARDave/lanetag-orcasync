@@ -420,6 +420,18 @@ class M1DRetoolTest(unittest.TestCase):
         out = "".join(osp.klipper_retool(self.lines(x0=100, selected=2), {1: 4}))
         self.assertEqual(out.count("; m1d_selected_extruder = 5\n"), 2)  # 1-based
 
+    def test_part_fans_follow_their_tool(self):
+        # as SovolSlicer 2.5.1 writes them: both fans after every tool change
+        text = m1d_gcode(x0=100).replace("T0\n", "T0\nSET_FAN_SPEED FAN=fan1 SPEED=0\nSET_FAN_SPEED FAN=fan0 SPEED=0.83\n")
+        text = text.replace("T1\n", "T1\nSET_FAN_SPEED FAN=fan1 SPEED=1\nSET_FAN_SPEED FAN=fan0 SPEED=0\n")
+        lines = text.splitlines(True)
+        out = "".join(osp.klipper_retool(lines, {0: 2, 1: 0}))
+        self.assertIn("T2\nSET_FAN_SPEED FAN=fan0 SPEED=0\nSET_FAN_SPEED FAN=fan1 SPEED=0.83\n", out)
+        self.assertIn("T0\nSET_FAN_SPEED FAN=fan0 SPEED=1\nSET_FAN_SPEED FAN=fan1 SPEED=0\n", out)
+        out = "".join(osp.klipper_retool(lines, {1: 4}))  # docked to docked: the same fan
+        self.assertIn("T4\nSET_FAN_SPEED FAN=fan1 SPEED=1\nSET_FAN_SPEED FAN=fan0 SPEED=0\n", out)
+        self.assertIn("T0\nSET_FAN_SPEED FAN=fan1 SPEED=0\nSET_FAN_SPEED FAN=fan0 SPEED=0.83\n", out)
+
     def test_export_window_and_stop(self):
         test = KlipperHeadsTest("test_mismatch_stops")
         test.setUp()
