@@ -3501,6 +3501,10 @@ def kiln_printer(moonraker, objects, platform="kiln"):
                                       "spool_name": ""})
     if not info["afc"] and platform == "klipper":
         heads = klipper_heads(objects)
+        tools = klipper_changer_tools(moonraker, objects)
+        info["shared_extruder"] = len(tools) > max(len(heads), 1)
+        if info["shared_extruder"]:  # the Sovol M1D: T1-T6 print with one extruder
+            heads = tools
         if len(heads) > 1:  # a toolchanger / IDEX printer: one filament per head
             info["heads"] = heads
             info["lanes"] += klipper_head_lanes(moonraker, heads)
@@ -3557,6 +3561,18 @@ def klipper_heads(objects):
         if m:
             heads.add(int(m.group(1) or 0))
     return sorted(heads)
+
+
+def klipper_changer_tools(moonraker, objects):
+    """The tool numbers of a Klipper [toolchanger], sorted ([] without one). The Sovol M1D has seven tools on
+    two extruders ([extruder] and [flexible_extruder]), so its heads can't be told from the extruders."""
+    if "toolchanger" not in (objects or []):
+        return []
+    try:
+        numbers = (moonraker.query("toolchanger").get("toolchanger") or {}).get("tool_numbers") or []
+    except RuntimeError:
+        return []
+    return sorted({n for n in numbers if isinstance(n, int) and not isinstance(n, bool) and n >= 0})
 
 
 def klipper_head_lanes(moonraker, heads):
@@ -3618,11 +3634,16 @@ def klipper_retool_list(raw, moves, nfil, amount):
 
 # The Sovol M1D's own lines (SovolSlicer, an OrcaSlicer fork). The printer reads them from the file:
 #   ; PRINT_MODE: SINGLE|MULTI|COPY|MIRROR   copy and mirror print with two heads at once: never remapped
+#   ; print_mode = <mode>                    the same as a config line (what firmware 1.8.4 looks for)
 #   ; m1d_selected_extruder = <n>            single-head mode's head (written in the header and the footer)
 #   ; M1D_MIX_COMPONENTS: ...                mixed filaments (sublayers of two or three tools)
-M1D_MODE_LINE = re.compile(r"^;\s*PRINT_MODE:\s*(\w+)", re.IGNORECASE)
+M1D_MODE_LINE = re.compile(r"^;\s*print_mode\s*[:=]\s*([\w-]+)", re.IGNORECASE)
 M1D_SELECTED_LINE = re.compile(r"^(;\s*m1d_selected_extruder\s*=\s*)(\d+)(\s*)$")
 M1D_MIX_LINE = re.compile(r"^;\s*M1D_MIX_COMPONENTS:\s*(\S.*?)\s*$")
+# A line naming an extruder or heater object. On the M1D (heads sharing an extruder) heads 1-6 are
+# flexible_extruder with heater Nozzle_<n>, so such a line can't be moved to another head by its number.
+SHARED_NAME = re.compile(r"\b(?:EXTRUDER|HEATER|SENSOR)\s*=\s*['\"]?(?:heater_generic\s+)?"
+                         r"(extruder\d*|flexible_extruder|Nozzle_\d+)\b", re.IGNORECASE)
 # OrcaSlicer's per-head printable areas: "; extruder_printable_area = 0x0,300x0,300x300,0x300;60x0,..."
 AREA_LINE = re.compile(r"^;\s*extruder_printable_area\s*=\s*(.*?)\s*$")
 MOVE_LINE = re.compile(r"^\s*G[0-3](?![0-9.])", re.IGNORECASE)
@@ -3705,24 +3726,33 @@ def m1d_selected(lines, used):
     return value, None
 
 
-def klipper_retool_problems(lines, moves, heads=None):
+def klipper_retool_problems(lines, moves, heads=None, shared=False):
     """Why the file's tools can't move to these heads (moves: {old tool: new tool}), [] when they can:
     the Sovol M1D's copy/mirror and mixed-filament files, a single-head file whose selected head can't be
     matched, and a tool whose moves fall outside its new head's printable area (the M1D's fixed head T0
-    reaches X 0-300, the docked heads X 60-360)."""
+    reaches X 0-300, the docked heads X 60-360). shared: the heads share extruders (kiln_printer's
+    shared_extruder), so a line naming an extruder or its heater can't be moved."""
     moves = {int(o): int(n) for o, n in moves.items() if int(o) != int(n)}
     if not moves:
         return []
     problems = []
-    for line in lines[:GCODE_HEAD_LINES]:
-        m = M1D_MODE_LINE.match(line)
-        if m and m.group(1).upper() in ("COPY", "MIRROR"):
+    for line in lines:
+        m = M1D_MODE_LINE.match(line) if line.startswith(";") else None
+        if m and re.match(r"COPY|MIRROR", m.group(1), re.IGNORECASE):
             problems.append("the file prints in %s mode (two heads at once): its heads can't be changed; "
                             "slice it for the heads you want" % m.group(1).lower())
             break
     if any(M1D_MIX_LINE.match(line) for line in lines):
         problems.append("the file has mixed filaments (M1D_MIX_COMPONENTS): its heads can't be changed; "
                         "slice it for the heads you want")
+    if shared:
+        for line in lines:
+            m = None if line.startswith(";") else SHARED_NAME.search(line.split(";", 1)[0])
+            if m:
+                problems.append("the file names %s (%s): on this printer the heads share an extruder, so that "
+                                "line can't be moved to another head; use M104/M109 T<n> instead"
+                                % (m.group(1), line.split(";", 1)[0].strip()[:60]))
+                break
     used = {t["tool"] for t in gcode_tools(lines)} or set(moves)
     value, base = m1d_selected(lines, used)
     if value is not None and base is None:
@@ -4086,7 +4116,8 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
             problems += ["T%d: head T%d is not on the printer" % (t, picks[t] - 1) for t in tools
                          if picks.get(t) and picks[t] - 1 not in heads]
             if not problems:
-                problems = klipper_retool_problems(lines, {t: picks[t] - 1 for t in tools if picks.get(t)})
+                problems = klipper_retool_problems(lines, {t: picks[t] - 1 for t in tools if picks.get(t)},
+                                                   shared=job["info"].get("shared_extruder", False))
         else:  # one toolhead: every tool prints from it, nothing to map
             out, problems = [], []
         if problems:

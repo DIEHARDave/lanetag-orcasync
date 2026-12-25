@@ -251,6 +251,66 @@ class HeadsMoonraker(KlipperMoonraker):
         return {"T%d" % head: {"lane": str(head), "spool_id": spool} for head, spool in self.lanes.items()}
 
 
+class SovolM1DMoonraker(HeadsMoonraker):
+    """The Sovol M1D: tools T0-T6 on [extruder] and [flexible_extruder] (firmware 1.8.4's objects)."""
+
+    def __init__(self, lanes=None):
+        super().__init__(lanes)
+        self.objects = [name for name in self.objects if not name.startswith("extruder")]
+        self.objects += ["extruder", "flexible_extruder", "extruder_stepper feed_stepper", "toolchanger"]
+        self.objects += ["tool T%d" % n for n in range(7)]
+
+    def query(self, *names):
+        if names == ("toolchanger",):
+            return {"toolchanger": {"tool_number": 0, "tool_numbers": list(range(7))}}
+        return super().query(*names)
+
+
+class SovolM1DHeadsTest(unittest.TestCase):
+    tearDown, read, export = KlipperExportTest.tearDown, KlipperExportTest.read, KlipperExportTest.export
+
+    def setUp(self):
+        KlipperExportTest.setUp(self)
+        self.write(HEADS_GCODE)
+
+    def write(self, text):
+        with open(self.path, "w", newline="") as handle:
+            handle.write(text)
+
+    def plain(self):
+        """HEADS_GCODE without the lines that name extruder objects."""
+        return "".join(line for line in HEADS_GCODE.splitlines(True) if not osp.SHARED_NAME.search(line))
+
+    def test_window_lists_seven_heads(self):
+        seen = []
+        self.export(SovolM1DMoonraker({2: 7, 6: 8}), review=lambda job, refresh: seen.append(job) or ("cancel", ""))
+        self.assertEqual([lane["label"] for lane in seen[0]["lanes"]], ["Head T%d" % n for n in range(7)])
+        self.assertEqual({row["tool"]: row["lane"] for row in seen[0]["tools"]}, {0: 3, 1: 7})
+
+    def test_tools_move(self):
+        self.write(self.plain())
+        ok, text, _ = self.export(SovolM1DMoonraker({2: 7, 6: 8}))
+        self.assertTrue(ok, text)
+        body = self.read()
+        self.assertIn("\nT2\n", body)
+        self.assertIn("\nT6\n", body)
+
+    def test_a_line_naming_the_extruder_stops_a_move(self):
+        ok, text, _ = self.export(SovolM1DMoonraker({2: 7, 6: 8}))
+        self.assertFalse(ok)
+        self.assertIn("share an extruder", text)
+        self.assertEqual(self.read(), HEADS_GCODE)
+
+    def test_no_move_leaves_such_a_line_alone(self):
+        ok, text, _ = self.export(SovolM1DMoonraker({0: 7, 1: 8}))
+        self.assertTrue(ok, text)
+
+    def test_print_mode_config_line(self):
+        for line in ("; print_mode = copy\n", "; print_mode = Mirror\n", "; PRINT_MODE: COPY\n"):
+            self.assertTrue(osp.klipper_retool_problems(["T0\n", line], {0: 1}), line)
+        self.assertEqual(osp.klipper_retool_problems(["T0\n", "; print_mode = multi\n"], {0: 1}), [])
+
+
 class KlipperHeadsTest(unittest.TestCase):
     tearDown, read, export = KlipperExportTest.tearDown, KlipperExportTest.read, KlipperExportTest.export
 
