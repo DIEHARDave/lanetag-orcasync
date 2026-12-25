@@ -7,7 +7,7 @@
 
 **Formerly Orca Spoolman Presets (orca_spoolman_presets).** The repository was renamed; GitHub forwards the old address.
 
-An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman](https://github.com/Donkie/Spoolman). Part of the LaneTag family: [LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag) (Wi-Fi reader) and [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) (USB reader) put a spool in each lane, [LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen) does it from the printer's touch screen, and this plugin puts your matching preset in OrcaSlicer's slots. All LaneTag projects: [projects.die-hard.net/lanetag](https://projects.die-hard.net/lanetag).
+A plugin for OrcaSlicer and SovolSlicer (Sovol's OrcaSlicer fork), for Moonraker printers that track their spools in [Spoolman](https://github.com/Donkie/Spoolman). Part of the LaneTag family: [LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag) (Wi-Fi reader) and [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) (USB reader) put a spool in each lane, [LaneTag for HelixScreen](https://github.com/DIEHARDave/lanetag-helixscreen) does it from the printer's touch screen, and this plugin puts your matching preset in OrcaSlicer's slots. All LaneTag projects: [projects.die-hard.net/lanetag](https://projects.die-hard.net/lanetag).
 
 **Get it on Orca Cloud:** [cloud.orcaslicer.com/p/4ba12bf4a5aa](https://cloud.orcaslicer.com/p/4ba12bf4a5aa) adds it to OrcaSlicer in a few clicks.
 
@@ -19,7 +19,9 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 
 ## Requirements
 
-- An OrcaSlicer build with Python plugins (2.5 alpha or later).
+- One of these slicers:
+  - **OrcaSlicer** with Python plugins (2.5 alpha or later).
+  - **SovolSlicer** 2.5.1 or later, Sovol's OrcaSlicer fork. It runs the same plugin file, and the plugin isn't limited to the Sovol M1D there. Where this page says OrcaSlicer, the same goes for SovolSlicer. The plugin loads in SovolSlicer 2.5.1 on Windows; exporting a real SovolSlicer print through it hasn't been tested yet.
 - A printer whose Moonraker publishes `lane_data` with a `spool_id` per lane, for example through AFC, zmod_afclite, [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper), [LaneTag Station Wi-Fi](https://github.com/DIEHARDave/LaneTag), Happy Hare or HelixScreen.
 - For the U1 and Zmod export windows and the pressure advance **Auto** link: [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer. Without it the window still opens and writes the file, but the printer ignores the choices, and the window says so. Both syncs, the Kiln export window and everything else work without it.
 - Moonraker with a `[spoolman]` section. The plugin reaches Spoolman through Moonraker's `/server/spoolman/proxy`, unless you set a Spoolman server on the LaneTag tab (see [Spoolman server](#spoolman-server)).
@@ -33,7 +35,9 @@ An OrcaSlicer plugin for Moonraker printers that track their spools in [Spoolman
 1. Download `lanetag_orcasync.py`.
 2. In OrcaSlicer, open **Plugins**, choose **Install local plugin** and pick the file. If you had the plugin under its old name, Orca Spoolman Presets, uninstall that first.
 
-Then restart OrcaSlicer. Two tabs appear in the top bar, next to Device:
+**SovolSlicer:** install it by hand, the same way. SovolSlicer keeps its own plugins and settings, so installing it in OrcaSlicer doesn't add it to SovolSlicer.
+
+Then restart the slicer. Two tabs appear in the top bar, next to Device:
 
 - **LaneTag**: the selected printer and its address at the top, then three groups: **Sync with the printer** (Sync and Map to Filament List, Sync Filament List from Printer, backup lanes), **Settings** (export window and export step, material map, pressure advance) and **Spoolman** (the Spoolman tab switch, filament settings, Create missing presets, filament ids, Spoolman server). Settings and Spoolman start folded: click a group's title to open it.
 - **Spoolman**: Spoolman's own web interface. The address comes from the `[spoolman]` server setting of the printer's Moonraker, or from the Spoolman server setting when one is set. Don't use Spoolman? Untick **Show the Spoolman tab** in the Spoolman group: the tab goes away at OrcaSlicer's next start (a plugin can't add or remove a tab while OrcaSlicer runs).
