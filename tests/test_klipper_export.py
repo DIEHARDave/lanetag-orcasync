@@ -616,6 +616,96 @@ def dual_gcode(mode="COPY", x1=100, orca=True, filaments=2, right=1, mode_lines=
     return head + body + tail
 
 
+M1D_SETTINGS = {"gcode_macro start_print": {"gcode": "\n" + "\n\n".join("    " + s for s in osp.M1D_START_MACRO) + "\n"},
+                "bed_mesh": {"mesh_min": [15.0, 0.0], "mesh_max": [328.0, 288.0]}}
+M1D_MESH = {"min_x": 15.0, "max_x": 327.93, "min_y": 0.0, "max_y": 287.85}
+
+
+class M1DMeshTest(unittest.TestCase):
+    """Bed leveling on the Sovol M1D: START_PRINT's full scan, or its steps with the saved mesh."""
+    tearDown, read, export = KlipperExportTest.tearDown, KlipperExportTest.read, KlipperExportTest.export
+    FILE = "M140 S60\nM190 S60 ; wait\nG28\nSTART_PRINT\nM400\nT0\n;LAYER_CHANGE\nG1 X10 Y20 E1\nT1\nG1 X100 Y40 E1\n" \
+           "; filament used [g] = 1.00, 1.00\n; filament_colour = #D01010;#000000\n; filament_type = PLA;PETG\n"
+
+    def setUp(self):
+        KlipperExportTest.setUp(self)
+        self.write(self.FILE)
+
+    def write(self, text):
+        with open(self.path, "w", newline="") as handle:
+            handle.write(text)
+
+    def printer(self, macro=None, mesh=M1D_MESH):
+        settings = dict(M1D_SETTINGS)
+        if macro is not None:
+            settings["gcode_macro start_print"] = {"gcode": macro}
+        profiles = {} if mesh is None else {"default": {"mesh_params": mesh}}
+
+        class Printer(SovolM1DMoonraker):
+            def _request(self, path, body=None, missing=None):
+                if path.startswith("/printer/objects/query?configfile"):
+                    return {"result": {"status": {"configfile": {"settings": settings}, "bed_mesh": {"profiles": profiles}}}}
+                return super()._request(path, body, missing)
+        printer = Printer({0: 7, 1: 8})
+        printer.objects += ["user_config", "auxiliary_feed", "bed_mesh", "gcode_macro START_PRINT"]
+        return printer
+
+    def pick(self, printer, mesh="saved", action="apply"):
+        seen = []
+
+        def review(job, refresh):
+            seen.append(job)
+            return action, {"map": {"0": 1, "1": 2}, "choices": dict(job["choices"], m1d_mesh=mesh)}
+        with mock.patch.object(osp, "sovol_filaments", return_value={}):
+            ok, text, answer = self.export(printer, review=review)
+        self.assertTrue(ok, text)
+        return seen[0]["show"], text, answer
+
+    def test_saved_mesh_runs_the_steps_without_the_scan(self):
+        show, text, answer = self.pick(self.printer())
+        self.assertTrue(show["m1d_mesh"])
+        self.assertIn("last saved bed mesh, no scan", text)
+        self.assertNotIn("m1d_mesh", answer["choices"])  # the next print starts at the full scan again
+        body = self.read()
+        self.assertNotRegex(body, r"(?m)^(START_PRINT|BED_MESH_CALIBRATE)")
+        self.assertIn("Z_OFFSET_CALIBRATION METHOD=force_overlay EXTRUDER_TEMP=130 BED_TEMP=60\nG28 Z\n"
+                      "BED_MESH_PROFILE LOAD=default\nSAVE_CONFIG_NO_RESTART\n", body)
+        self.assertNotIn("{", body.split("; LaneTag M1D saved mesh end")[0])
+        self.assertIn("G28\n; LaneTag M1D saved mesh start", body)
+        self.assertIn("; LaneTag M1D saved mesh end\nM400\nT0\n", body)
+
+    def test_exported_again_with_a_full_scan(self):
+        self.pick(self.printer(), "full")
+        full = self.read()
+        self.assertIn("\nSTART_PRINT\n", full)
+        for ending in ("\n", "\r\n"):
+            self.write(self.FILE.replace("\n", ending))
+            self.pick(self.printer())
+            self.pick(self.printer(), "full")
+            self.assertEqual(self.read(), full.replace("\n", ending))
+
+    def test_skip_keeps_the_scan(self):
+        self.pick(self.printer(), action="skip")
+        self.assertEqual(self.read(), self.FILE)
+
+    def test_not_offered(self):
+        known = M1D_SETTINGS["gcode_macro start_print"]["gcode"]
+        for why, printer in (("another macro", self.printer(known.replace("M109 S130", "M109 S140"))),
+                             ("no saved mesh", self.printer(mesh=None)),
+                             ("a mesh of a part of the bed", self.printer(mesh=dict(M1D_MESH, min_x=100.0)))):
+            with self.subTest(why):
+                self.write(self.FILE)
+                show, text, _answer = self.pick(printer)
+                self.assertNotIn("m1d_mesh", show)
+                self.assertNotIn("mesh", text)
+                self.assertIn("\nSTART_PRINT\n", self.read())
+        for why, text in (("no bed temperature", self.FILE.replace("S60", "S0")),
+                          ("no START_PRINT", self.FILE.replace("START_PRINT", "MY_START"))):
+            with self.subTest(why):
+                self.write(text)
+                self.assertNotIn("m1d_mesh", self.pick(self.printer())[0])
+
+
 class M1DDualTest(unittest.TestCase):
     tearDown, read, export = KlipperExportTest.tearDown, KlipperExportTest.read, KlipperExportTest.export
     LANES = {0: 7, 1: 7, 4: 8}  # red PLA on T0 and T1, black PETG on T4

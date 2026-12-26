@@ -214,7 +214,8 @@ Tools beyond the IFS's slots (T4 and up on one IFS) are moved onto free ones, as
 - **Bed leveling** and **Mesh area:** every printer's start macro is different, so the step reads yours (`PRINT_START` or `START_PRINT`) from the printer and shows only what it can change:
   - a macro that reads `params.LEVEL` gets **Bed leveling**, written as `LEVEL=1` or `LEVEL=0` on the macro's line;
   - a macro that reads `params.ADAPTIVE` gets **Mesh area** (the printer's setting, full bed or adaptive), written as `ADAPTIVE=0` or `ADAPTIVE=1`. *Printer's setting* writes nothing;
-  - a file whose start G-code has its own `BED_MESH_CALIBRATE` or `G29` line gets **Bed leveling** too; off takes those lines out.
+  - a file whose start G-code has its own `BED_MESH_CALIBRATE` or `G29` line gets **Bed leveling** too; off takes those lines out;
+  - the Sovol M1D gets **Full scan** or **Last saved mesh**, see [Sovol M1D bed leveling](#sovol-m1d-bed-leveling).
 
 To get both options, let your start macro use the parameters, for example:
 
@@ -227,6 +228,19 @@ To get both options, let your start macro use the parameters, for example:
 ```
 
 The step remembers its last bed leveling and mesh area choices apart from the other printers' windows. DeltaKit Macros (FLSUN T1) reads `ADAPTIVE`, and `LEVEL` in versions after 0.1.2.
+
+### Sovol M1D bed leveling
+
+The M1D's `START_PRINT` scans the whole bed for every print. The export window's **Bed leveling** gives a choice:
+
+- **Full scan:** `START_PRINT` as it is. Every print starts at this, whatever the last one used.
+- **Last saved mesh (no scan):** the file runs `START_PRINT`'s own steps and loads the mesh of the last full scan instead of scanning. It still cleans the nozzle, levels the gantry and calibrates the Z offset, so it saves a minute or less. Use it only with the same plate and bed temperature as that scan.
+
+The choice shows only when the printer has a saved mesh of the whole bed and its `START_PRINT` is the one this plugin knows (firmware 1.8.4). When Sovol changes that macro, or you do, the choice is gone and prints run `START_PRINT` as before.
+
+There is no adaptive mesh for the M1D: its firmware extends a mesh in a straight line to the edges of the bed. After a scan of only the print's area, the height there can be off by millimeters, and the heads cross it at tool changes. Don't add `ADAPTIVE=1` to its start G-code yourself.
+
+*Tested on an emulated M1D, not on a printer yet.*
 
 ### Sovol M1D copy and mirror
 

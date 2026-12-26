@@ -3506,6 +3506,99 @@ def klipper_start(lines, params):
     return set()
 
 
+# The Sovol M1D's START_PRINT takes no parameters and scans the whole bed for every print. To print with the
+# last saved mesh, the file runs START_PRINT's own steps without the scan. Only when the printer's macro is this
+# one: after a firmware update that changes it, or an edit, the choice is gone and START_PRINT runs as it is.
+# There is no choice to scan only the print's area: Sovol's bed_mesh (expand_mesh) goes on in a straight line from
+# the outer two points to the edge of the bed, millimeters off for a small scan, and the heads travel there.
+M1D_START_MACRO = """
+{% if printer.configfile.settings['auxiliary_feed'] is defined and not printer['manual_stepper tool_changer_stepper'].home_state %}
+HOME_CHANNEL_SELECTOR
+{% endif %}
+{% if printer.configfile.settings['auxiliary_feed'] is defined %}
+AUX_FEED_CALIBRATE_CLOG_DETECTION
+{% endif %}
+CLEAR_PAUSE
+SET_VELOCITY_LIMIT ACCEL=10000 ACCEL_TO_DECEL=2500
+_TIMEOUT_CLEAN_NOZZLE NOZZLE=0
+M109 S130
+QUAD_GANTRY_LEVEL
+SET_GCODE_VARIABLE MACRO=_global_var VARIABLE=has_z_offset_calibrated VALUE=True
+M400
+Z_OFFSET_CALIBRATION METHOD=force_overlay EXTRUDER_TEMP=130 BED_TEMP={printer.heater_bed.target}
+BED_MESH_CALIBRATE
+SAVE_CONFIG_NO_RESTART
+SET_GCODE_VARIABLE MACRO=_global_var VARIABLE=has_z_offset_calibrated VALUE=False
+_RESET_NOZZLE_CLEANUP_STATUS
+ENABLE_THERMAL_ADJUST
+""".strip().splitlines()
+M1D_MESH_MARK = "; LaneTag M1D saved mesh"
+M1D_BED_TEMP = re.compile(r"^\s*M1[49]0\b[^;]*?\bS(\d+(?:\.\d+)?)", re.IGNORECASE)
+
+
+def m1d_mesh_saved(moonraker, objects):
+    """The Sovol M1D can print with its saved mesh: START_PRINT is the known one, and the profile BED_MESH_CALIBRATE
+    keeps ("default") covers the whole configured area."""
+    if not {"bed_mesh", "gcode_macro START_PRINT", "auxiliary_feed", SOVOL_LIST_OBJECT} <= set(objects):
+        return False
+    try:
+        status = moonraker._request("/printer/objects/query?configfile=settings&bed_mesh=profiles").get(
+            "result", {}).get("status") or {}
+        settings = (status.get("configfile") or {}).get("settings") or {}
+        macro = str((settings.get("gcode_macro start_print") or {}).get("gcode") or "")
+        if [line.strip() for line in macro.splitlines() if line.strip()] != M1D_START_MACRO:
+            return False
+        area = settings["bed_mesh"]
+        mesh = status["bed_mesh"]["profiles"]["default"]["mesh_params"]
+        return all(abs(float(mesh[side + axis]) - float(area["mesh_" + side.strip("_")][i])) < 1
+                   for side in ("min_", "max_") for i, axis in enumerate("xy"))
+    except (RuntimeError, KeyError, IndexError, TypeError, ValueError):
+        return False
+
+
+def m1d_mesh_undo(lines):
+    """lines with START_PRINT back where an earlier run of m1d_use_saved_mesh took it out."""
+    out, inside = [], False
+    for line in lines:
+        if line.startswith(M1D_MESH_MARK + " start"):
+            inside = True
+            out.append("START_PRINT" + line[len(line.rstrip("\r\n")):])
+        elif inside:
+            inside = not line.startswith(M1D_MESH_MARK + " end")
+        else:
+            out.append(line)
+    return out
+
+
+def m1d_start_at(lines):
+    """(index of the file's START_PRINT line, the bed temperature set before it), None without both."""
+    bed = None
+    for i, line in enumerate(lines):
+        if line.startswith(";LAYER_CHANGE"):
+            break
+        m = M1D_BED_TEMP.match(line)
+        if m:
+            bed = m.group(1)
+        if re.match(r"START_PRINT\s*(;|$)", line):
+            return (i, bed) if bed and float(bed) > 0 else None
+    return None
+
+
+def m1d_use_saved_mesh(lines):
+    """START_PRINT's own steps in its place, with the saved mesh loaded instead of the scan. BED_MESH_CALIBRATE homes
+    Z before it scans, so that stays. The channel selector is homed even when it already is: a file can't ask."""
+    at, bed = m1d_start_at(lines)
+    newline = "\r\n" if lines[at].endswith("\r\n") else "\n"
+    steps = [M1D_MESH_MARK + " start (START_PRINT without the bed scan)"]
+    for step in M1D_START_MACRO:
+        if step == "BED_MESH_CALIBRATE":
+            steps += ["G28 Z", "BED_MESH_PROFILE LOAD=default"]
+        elif not step.startswith("{%"):
+            steps.append(step.replace("{printer.heater_bed.target}", bed))
+    steps.append(M1D_MESH_MARK + " end")
+    return lines[:at] + [step + newline for step in steps] + lines[at + 1:]
+
+
 def kiln_file_options(lines, start=KILN_START_LINE):
     """(LEVEL= on the PRINT_START line: 0/1, None if not set, "none" without a PRINT_START line;
     ADAPTIVE= there: 0/1 or None; the file takes timelapse frames)."""
@@ -3682,6 +3775,7 @@ def kiln_printer(moonraker, objects, platform="kiln"):
     info["extras"] = kiln_extras(moonraker, objects)
     info["start_params"] = klipper_start_params(moonraker, objects) if platform == "klipper" else {}
     info["probe_present"] = klipper_probe_present(moonraker, objects) if platform == "klipper" else None
+    info["m1d_mesh_saved"] = bool(info.get("shared_extruder")) and m1d_mesh_saved(moonraker, objects)
     return info
 
 
@@ -4372,6 +4466,8 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
             show["bed_level"] = False
             show["adaptive"] = False
             choices["bed_level"] = False
+        if info.get("m1d_mesh_saved") and m1d_start_at(lines):
+            show["m1d_mesh"] = True
     show["timelapse"] = extras["timelapse"] is not None
     # The timelapse box starts as the file is (its own frame lines), not as the last choice
     choices["timelapse"] = bool(frames)
@@ -4452,7 +4548,7 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     lines = kiln_strip_previous(original)
     title = title or os.path.basename(path)
     if platform == "klipper":
-        lines, problems = m1d_prepare(lines)
+        lines, problems = m1d_prepare(m1d_mesh_undo(lines))
         if problems:
             return False, "; ".join(problems), None
     info = kiln_printer(moonraker, objects, platform)
@@ -4473,6 +4569,7 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     picks = {row["tool"]: row["lane"] for row in job["tools"] if row["lane"]}
     backups = auto_backups(picks, job["lanes"])
     choices, answer, action = job["choices"], None, "auto"
+    saved_mesh = False  # never remembered: it is right only for the plate of the last scan
     if review is not None:
         def refresh():
             job.update(kiln_job(moonraker, kiln_printer(moonraker, objects, platform), lines, title, choices,
@@ -4483,6 +4580,7 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
             return False, data, None
         if action != "auto":
             data = data if isinstance(data, dict) else {}
+            saved_mesh = action == "apply" and (data.get("choices") or {}).get("m1d_mesh") == "saved"
             choices = export_choices(data.get("choices") or choices)
             if choices["adaptive"] is None:
                 choices["adaptive"] = job["choices"]["adaptive"]
@@ -4541,6 +4639,9 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
                                     else "adaptive" if adaptive else "full bed"))
     if timelapse is not None:
         notes.append("timelapse " + ("on" if timelapse else "off"))
+    if saved_mesh and show.get("m1d_mesh"):
+        lines = m1d_use_saved_mesh(lines)
+        notes.append("last saved bed mesh, no scan")
     text = ""
     if action != "skip":
         tools = [row["tool"] for row in job["tools"]]
@@ -4742,6 +4843,9 @@ button:disabled{opacity:.5;cursor:default}
 <option value="" id="adaptive_printer" hidden>Printer's setting</option>
 <option value="0">Full bed</option>
 <option value="1">Adaptive</option></select> <span class="sub warn" id="adaptive_note"></span></label>
+<label class="opt" id="m1d_mesh_opt" hidden>Bed leveling <select id="m1d_mesh">
+<option value="full">Full scan</option>
+<option value="saved">Last saved mesh (no scan)</option></select> <span class="sub warn" id="m1d_mesh_note"></span></label>
 <label class="opt" id="timelapse_opt"><input type="checkbox" id="timelapse"> Timelapse <span class="sub" id="timelapse_note"></span></label>
 <label class="opt" id="auto_pa_opt">Auto PA <select id="auto_pa">
 <option value="missing">Only spools with no stored PA</option>
@@ -4801,7 +4905,7 @@ function bakDefault(n){const cur=lane(n);if(!cur)return null;
  if(cur.filament==null)return null;
  const same=job.lanes.find(l=>l.lane!==n&&l.loaded&&l.afc&&l.filament===cur.filament);return same?same.lane:null;}
 function choices(){return {bed_level:$('bed_level').checked,timelapse:$('timelapse').checked,
- auto_pa:$('auto_pa').value,adaptive:$('adaptive').value===''?null:$('adaptive').value==='1'};}
+ m1d_mesh:$('m1d_mesh').value,auto_pa:$('auto_pa').value,adaptive:$('adaptive').value===''?null:$('adaptive').value==='1'};}
 function render(){
  if(!job)return;
  $('title').textContent=job.title;
@@ -4854,7 +4958,7 @@ function render(){
    if(bk&&fit(f.type,bk.material)===3)w.push('Backup material differs: '+bk.material);
    note.textContent=w.join(' · ');}
   row.append(tool,pick);if(bkRow)row.append(bkRow);row.append(note);rows.append(row);}
- ['bed_level','adaptive','timelapse','auto_pa','off'].forEach(id=>$(id).disabled=busy);
+ ['bed_level','adaptive','m1d_mesh','timelapse','auto_pa','off'].forEach(id=>$(id).disabled=busy);
  $('apply').disabled=busy||!ok;$('skip').disabled=busy;$('refresh').disabled=busy;
  if(!busy){$('status').className=job.print_setup?'':'bad';
   $('status').textContent=!job.print_setup?
@@ -4866,6 +4970,9 @@ function render(){
  $('bed_level_opt').hidden=sh.bed_level===false;$('bed_level_note').textContent=job.level_note||'';$('timelapse_opt').hidden=sh.timelapse===false;
  $('timelapse_note').textContent=job.timelapse_note||'';
  $('adaptive_opt').hidden=!sh.adaptive||(sh.bed_level!==false&&!$('bed_level').checked);
+ $('m1d_mesh_opt').hidden=!sh.m1d_mesh;
+ $('m1d_mesh_note').textContent=sh.m1d_mesh&&$('m1d_mesh').value==='saved'?
+  'Only with the plate and bed temperature of the last full scan.':'';
  $('adaptive_printer').hidden=$('adaptive_printer').disabled=!sh.adaptive_printer;
  // Zmod: one mesh area for every print. "Current (...)" keeps it; the other option changes it.
  const zk=job.zmod_kamp,zm=zk===0||zk===1;
@@ -4879,7 +4986,7 @@ function render(){
 window.orca.onMessage(m=>{
  if(m.kind==='job'){job=m.job;sel={};bak={};touched={};for(const f of job.tools)sel[String(f.tool)]=f.lane;
   const c=job.choices||{};$('bed_level').checked=!!c.bed_level;$('timelapse').checked=!!c.timelapse;
-  $('auto_pa').value=c.auto_pa||'missing';$('adaptive').value=c.adaptive==null&&(job.show||{}).adaptive_printer?'':c.adaptive?'1':'0';busy=false;render();}
+  $('m1d_mesh').value='full';$('auto_pa').value=c.auto_pa||'missing';$('adaptive').value=c.adaptive==null&&(job.show||{}).adaptive_printer?'':c.adaptive?'1':'0';busy=false;render();}
  else if(m.kind==='error'){busy=false;render();$('status').textContent=m.text;$('status').className='bad';}
 });
 $('apply').onclick=()=>{const map={},backup={};for(const t in sel)if(sel[t]){map[t]=sel[t];backup[t]=bak[t]||null;}
@@ -4888,6 +4995,7 @@ $('apply').onclick=()=>{const map={},backup={};for(const t in sel)if(sel[t]){map
 $('skip').onclick=()=>{busy=true;render();post({action:'skip',choices:choices(),window_off:$('off').checked});};
 $('cancel').onclick=()=>post({action:'cancel'});
 $('bed_level').onchange=render;$('timelapse').onchange=render;$('adaptive').onchange=render;
+$('m1d_mesh').onchange=render;
 $('refresh').onclick=()=>{busy=true;render();$('status').textContent='Reading the printer...';post({action:'refresh'});};
 post({action:'ready'});setInterval(()=>post({action:'heartbeat'}),1000);
 </script></body></html>
