@@ -9,6 +9,7 @@ Your own filament presets in OrcaSlicer's slots, from the Spoolman spools loaded
 - **Filament settings ↔ Spoolman.** Temperatures (every plate type, first layer, range, chamber), flow ratio, max volumetric speed, pressure advance, shrinkage and cooling, stored on each Spoolman filament. Sync by hand in either direction, or automatically: to Spoolman when you save a preset, or from Spoolman when OrcaSlicer starts. Only what your preset changes is stored, and an empty Spoolman field never changes a preset.
 - **Spoolman tab.** Spoolman's own web interface inside OrcaSlicer.
 - **Export windows.** At export, pick the lane or head for each tool, bed leveling and timelapse: Snapmaker U1, Flashforge Creator 5 and AD5X on Z-Mod, AD5X on Kiln OS, and any other Klipper printer (AFC lanes, or a check that the loaded spool fits the file). Add the step to the print preset's Plugins list.
+- **Sovol M1D, stock firmware.** Print from regular OrcaSlicer on all seven heads, with the M1D's copy and mirror modes: one button sets up your printer preset, then you pick the mode for each plate. Nothing has to be installed on the printer. (Experimental: copy has printed on a real M1D, mirror not yet.)
 
 ### Requirements
 
@@ -16,6 +17,7 @@ Your own filament presets in OrcaSlicer's slots, from the Spoolman spools loaded
 - A `[spoolman]` section in that printer's `moonraker.conf`. The plugin reaches Spoolman through Moonraker. Or set a Spoolman server on the LaneTag tab: it overrides the `[spoolman]` entry of every printer, and the plugin then talks to that Spoolman directly.
 - The printer's address in the printer preset's connection settings: the plugin follows the printer you select.
 - **For the U1 and Z-Mod export windows and the pressure advance Auto link: LaneTag for Klipper 0.9 or later on the printer** (https://github.com/DIEHARDave/lanetag-klipper). It applies the export choices when the print starts. Without it the printer ignores them. The Kiln OS and Klipper export windows need nothing on the printer.
+- **Optional on the Sovol M1D: LaneTag for Klipper 0.16 or later.** It runs on the stock firmware too: scan a spool's NFC tag for a head, and its material, color and temperatures go onto Sovol's own screen, its spool to this plugin, and its filament use to Spoolman.
 
 Source, documentation and issues: https://github.com/DIEHARDave/lanetag-orcasync
 

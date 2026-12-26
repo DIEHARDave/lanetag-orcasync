@@ -15,6 +15,7 @@ A plugin for OrcaSlicer and SovolSlicer (Sovol's OrcaSlicer fork), for Moonraker
 - **Sync Filament List from Printer:** the simplest sync, like the AMS Sync button. It replaces the filament list with the printer's lanes, selecting *your* filament preset for each. It uses the spool loaded in the lane, not just its material, so a spool of Sunlu HS PLA+ 2.0 gets your tuned "Sunlu HS PLA+ 2.0" preset instead of Generic PLA.
 - **Create missing presets:** for Spoolman filaments OrcaSlicer has no preset for, it creates template presets you can tune. Each one is named "LT-" plus the vendor and product line, for example "LT-Jayo PLA", inherits the closest built-in preset, and takes its temperatures and density from Spoolman.
 - **Export windows:** at export, pick the lane or head for each tool, bed leveling and timelapse, for the Snapmaker U1, the Flashforge Creator 5 and AD5X on Zmod, the AD5X on Kiln OS, and any other Klipper printer (FLSUN T1, Voron, …). **The U1 and Zmod windows need [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer**, which applies the choices when the print starts. The Kiln and Klipper windows need nothing on the printer.
+- **Sovol M1D on its stock firmware:** print from regular OrcaSlicer on all seven heads, with the M1D's **copy** and **mirror** modes. Nothing has to be installed on the printer for that. See [Sovol M1D](#sovol-m1d-stock-firmware).
 - **Filament ids for Spoolman:** writes each Spoolman filament's `orca_filament_id`, so the printer's `lane_data` carries a `filament_id` that OrcaSlicer's own sync understands.
 
 ## Requirements
@@ -229,6 +230,20 @@ To get both options, let your start macro use the parameters, for example:
 
 The step remembers its last bed leveling and mesh area choices apart from the other printers' windows. DeltaKit Macros (FLSUN T1) reads `ADAPTIVE`, and `LEVEL` in versions after 0.1.2.
 
+### Sovol M1D (stock firmware)
+
+The plugin works with the M1D as Sovol ships it, no custom firmware needed. *Needs a version newer than 0.11.4: until that release, install `lanetag_orcasync.py` from this repository [by hand](#install).*
+
+- **Copy and mirror** from regular OrcaSlicer: one button sets up your printer preset, then you pick the mode for each plate. See [Sovol M1D copy and mirror](#sovol-m1d-copy-and-mirror).
+- **Seven heads:** the export window lists T0-T6 with the filament set for each head, and you pick a head for each tool. It reads the printer's own filament list and sensors when nothing else fills `lane_data`.
+- **Bed leveling:** a full scan or the last saved mesh. See [Sovol M1D bed leveling](#sovol-m1d-bed-leveling).
+
+**[LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) (0.16 or later) also runs on the stock M1D**, and adds what the printer can't do alone. It is optional:
+
+- Scan a spool's NFC tag with a USB reader and pick the head it is on. Its material, color and temperatures go onto Sovol's own screen too, where SovolSlicer's sync reads them.
+- Each head's Spoolman spool shows up in this plugin, so both syncs and the export window use *your* preset for that spool.
+- Spoolman books the filament on the spool in the head that prints. Spoolman needs a `[spoolman]` section in the printer's `moonraker.conf`, which the stock firmware doesn't have.
+
 ### Sovol M1D bed leveling
 
 The M1D's `START_PRINT` scans the whole bed for every print. The export window's **Bed leveling** gives a choice:
@@ -246,7 +261,7 @@ There is no adaptive mesh for the M1D: its firmware extends a mesh in a straight
 
 SovolSlicer has the M1D's copy and mirror modes built in. OrcaSlicer (2.5.4) has them for IDEX printers in general, and this plugin sets them up for the M1D: the fixed left head T0 and one docked right head (T1-T6) print the same part at once.
 
-**Experimental: tested on sliced files only, compared with SovolSlicer's, and not printed yet. Watch your first print and keep it small.**
+**Experimental.** Copy has printed on a stock M1D from OrcaSlicer 2.5.4. Mirror from OrcaSlicer is only compared with SovolSlicer's files so far, not printed. Watch your first print and keep it small.
 
 1. Select your M1D printer preset. **Sovol M1D copy and mirror** is at the top of the LaneTag tab: press **Set up copy and mirror**. It changes the preset as an unsaved edit: save it to keep it. You do this once, and one printer preset does every kind of print. The section shows for a printer preset whose model or name has "M1D" in it, and not in SovolSlicer. Once the preset is set up, the section is hidden. Right after you press the button it stays, with the reminder to save, until you restart OrcaSlicer or select another printer. It comes back if the preset needs the button again, for example when you didn't save it or an update changes the block.
 2. Add the **LaneTag Klipper export** step to the process preset, if it isn't there. OrcaSlicer names the right head's extruder `extruder1`, which the M1D doesn't have, so without the step a filament with pressure advance stops the print at the start.
