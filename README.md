@@ -234,9 +234,9 @@ SovolSlicer has the M1D's copy and mirror modes built in. OrcaSlicer (2.5.4) has
 
 **Experimental: tested on sliced files only, compared with SovolSlicer's, and not printed yet. Watch your first print and keep it small.**
 
-1. Select your M1D printer preset. On the LaneTag tab, open **Settings**, **Sovol M1D copy and mirror** and press **Set up copy and mirror**. It changes the preset as an unsaved edit: save it to keep it. The button shows for a printer preset whose model or name has "M1D" in it, and not in SovolSlicer.
+1. Select your M1D printer preset. **Sovol M1D copy and mirror** is at the top of the LaneTag tab: press **Set up copy and mirror**. It changes the preset as an unsaved edit: save it to keep it. You do this once, and one printer preset does every kind of print. The section shows for a printer preset whose model or name has "M1D" in it, and not in SovolSlicer.
 2. Add the **LaneTag Klipper export** step to the process preset, if it isn't there. OrcaSlicer names the right head's extruder `extruder1`, which the M1D doesn't have, so without the step a filament with pressure advance stops the print at the start.
-3. Pick `copy` or `mirror` as the **IDEX/IQEX Print Mode**. The left head's filament goes in slot 1, the right head's in slot 2. With one slot, both heads use its settings.
+3. Pick the plate's mode with the IDEX/IQEX mode icon, one of the small icons beside the plate: left-click goes through Primary, `copy` and `mirror`, right-click lists them. Primary is a normal print, with one filament or several. Each plate has its own mode. Leave **IDEX/IQEX Print Mode** in the process preset on `primary`: a mode set there also applies to every plate left on Primary. The left head's filament goes in slot 1, the right head's in slot 2. With one slot, both heads use its settings.
 4. Put the part on the left half of the plate. The other half is the right head's.
 5. Slice and export. The window shows both heads: the left one is always T0, and you pick T1-T6 for the right one.
 

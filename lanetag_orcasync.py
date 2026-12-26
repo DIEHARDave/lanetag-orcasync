@@ -5046,6 +5046,17 @@ th { font-weight: 600; font-size: 12px; opacity: .8; }
 .fam [id$="-word-lane"] { fill: var(--orca-fg, #243241); }
 </style></head><body>
 <div class="logo"><!--LOGO--></div>
+<section class="group" id="m1dSec" hidden><h2>Sovol M1D copy and mirror</h2>
+<p class="note">The left head (T0) and a right head (T1-T6) print the same part at once. Set the printer preset up
+once and save it. One preset does every kind of print: with the mode icon beside each plate, left-click goes
+through Primary (a normal print), copy and mirror, and right-click lists them.</p>
+<div class="row"><button id="m1dSetup">Set up copy and mirror</button></div>
+<div class="status" id="m1dStatus"></div>
+<p class="note">Put the part on the left half of the plate, and the right head's filament in slot 2. The LaneTag
+Klipper export step has to be in the process preset: it lets you pick the right head, and without it a filament with
+pressure advance stops the print at the start. The button also adds the nozzle heating a normal print needs before
+its first layer. <b>Experimental: not printed yet, so watch the first print.</b></p>
+</section>
 <div class="top">
 <div class="row"><b>Printer</b> <span id="printer">…</span></div>
 <div class="row low" id="exportWarn" style="display:none"></div>
@@ -5135,17 +5146,6 @@ as an unsaved edit whenever you select it.</p>
   <button id="stepAdd" disabled>Add the step to the ticked presets</button></div>
 <table id="stepTable" hidden><thead><tr><th></th><th>Process preset</th><th>Export step</th></tr></thead><tbody></tbody></table>
 <div class="status" id="stepStatus"></div>
-</div>
-
-<div class="sec" id="m1dSec" hidden>
-<h3>Sovol M1D copy and mirror</h3>
-<p class="note">Sets up the selected printer preset for OrcaSlicer's copy and mirror modes: the left head (T0) and a
-right head (T1-T6) print the same part at once. Then pick the IDEX/IQEX Print Mode, put the right head's
-filament in slot 2 and the part on the left half of the plate. The LaneTag Klipper export step has to be in the
-process preset: it lets you pick the right head, and without it a filament with pressure advance stops the print
-at the start. The button also adds the nozzle heating a normal print needs before its first layer. <b>Experimental: not printed yet, so watch the first print.</b></p>
-<div class="row"><button id="m1dSetup">Set up copy and mirror</button></div>
-<div class="status" id="m1dStatus"></div>
 </div>
 
 <div class="sec" data-needs="spoolman" data-title="Material map">
@@ -5569,6 +5569,7 @@ function hasNeed(needs) {  // data-needs: any one of the words is enough
 function applyCaps() {
   const known = caps && !showAll, sm = !caps || caps.spoolman;
   document.querySelectorAll('.group').forEach(g => {
+    if (g === $('m1dSec')) return;  // renderM1d shows it, by printer preset
     const hidden = {};
     g.querySelectorAll('.sec').forEach(sec => {
       const ok = !known || hasNeed(sec.dataset.needs);

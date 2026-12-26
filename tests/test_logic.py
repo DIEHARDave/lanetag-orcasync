@@ -337,6 +337,12 @@ class BrandingTest(unittest.TestCase):
         with open(path, encoding="utf-8") as stream:
             self.assertEqual(osp.ICON_SVG, stream.read().strip())
 
+    def test_m1d_section_is_at_the_top_and_out_of_the_capability_script(self):
+        page = osp.PAGE
+        self.assertLess(page.index('id="m1dSec" hidden'), page.index('<div class="top">'))
+        self.assertEqual(page.count('id="m1dSec"'), 1)
+        self.assertIn("if (g === $('m1dSec')) return;", page)
+
     def test_embedded_logo_matches_the_logo_file_and_is_on_the_pages(self):
         path = os.path.join(os.path.dirname(__file__), "..", "docs", "logo", "lanetag-orcasync-logo.svg")
         with open(path, encoding="utf-8") as stream:
