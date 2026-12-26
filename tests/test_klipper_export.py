@@ -377,6 +377,17 @@ class SovolListTest(unittest.TestCase):
         self.assertEqual((lanes[0]["material"], lanes[0]["color"], lanes[0]["loaded"]), ("PLA", "#FF0000", True))
         self.assertFalse(lanes[2]["loaded"])
 
+    def test_docked_heads_with_filament_are_in_the_feeder(self):
+        listed = {n: ("PLA", "#FFFFFF") for n in range(7)}
+        lanes, _asked = self.lanes(self.m1d({0, 1, 6}), listed)  # T0's sensor is at its nozzle
+        self.assertEqual([n for n in lanes if lanes[n]["feeder"]], [1, 6])
+        lanes, _asked = self.lanes(self.m1d({1}, lanes={n: 7 for n in range(7)}))  # lane_data has every head
+        self.assertEqual([n for n in lanes if lanes[n]["feeder"]], [1])
+        lanes, _asked = self.lanes(self.m1d({1}, enabled=False), listed)
+        self.assertFalse(any(lane["feeder"] for lane in lanes.values()))
+        lanes, _asked = self.lanes(HeadsMoonraker({0: 7}))
+        self.assertFalse(any(lane.get("feeder") for lane in lanes.values()))
+
     def test_no_list_leaves_heads_unknown_not_empty(self):
         lanes, _asked = self.lanes(self.m1d({0, 1}))
         self.assertEqual([n for n in lanes if lanes[n]["unknown"]], [0, 1])

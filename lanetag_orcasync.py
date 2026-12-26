@@ -3856,11 +3856,16 @@ def sovol_filament_present(moonraker, objects):
 
 def sovol_head_lanes(moonraker, objects, lanes):
     """Fill in the heads lane_data says nothing about: the sensor tells whether there is filament, Sovol's own list
-    what it is. The list alone can't tell: it keeps a type and color for an empty head too."""
+    what it is. The list alone can't tell: it keeps a type and color for an empty head too.
+    "feeder" marks T1-T6 with filament: their sensors sit in the feeder, which takes in only the first 100 mm by
+    itself, so the filament may not have reached the head. T0's sensor is at its nozzle."""
+    present = sovol_filament_present(moonraker, objects)
+    for lane in lanes:
+        lane["feeder"] = lane["lane"] > 1 and present.get(lane["lane"] - 1) is True
     open_lanes = [lane for lane in lanes if not lane["loaded"]]
     if not open_lanes:
         return
-    listed, present = sovol_filaments(moonraker), sovol_filament_present(moonraker, objects)
+    listed = sovol_filaments(moonraker)
     for lane in open_lanes:
         head = lane["lane"] - 1
         if present.get(head) is False:
@@ -4774,7 +4779,7 @@ function cname(c){const a=rgb(c);if(!a)return '';let best='',bd=1e9;
  return best;}
 function laneText(l){const cn=l.loaded&&!l.spool_name?cname(l.color):'';
  return (l.label||word()+' '+l.lane)+' · '+(l.loaded?(l.material||'type not set')+(cn?' · '+cn:'')+
- (l.spool_name?' · '+l.spool_name:''):l.unknown?'spool not known':'empty');}
+ (l.spool_name?' · '+l.spool_name:''):l.unknown?'spool not known':'empty')+(l.feeder?' · in feeder':'');}
 // An option in the lane's color where the web view draws options itself (Windows, Linux).
 function laneOpt(l,disabled){const o=el('option',null,laneText(l));o.value=String(l.lane);o.disabled=disabled;
  const a=l.loaded&&rgb(l.color);if(a){o.style.background=l.color;
@@ -4784,7 +4789,7 @@ function laneOpt(l,disabled){const o=el('option',null,laneText(l));o.value=Strin
 function laneChips(){const box=$('lanes');box.replaceChildren();
  for(const l of job.lanes){if(!l.loaded)continue;const c=el('span','chip');
   c.append(sw(l.color),el('span',null,(l.label||word()+' '+l.lane)+' '+(l.material||'')+
-   (cname(l.color)?' '+cname(l.color):'')));box.append(c);}}
+   (cname(l.color)?' '+cname(l.color):'')+(l.feeder?' · in feeder':'')));box.append(c);}}
 function fit(want,have){const plain=s=>{s=(s||'').toUpperCase().trim();return s.replace(/(\s*\+|\s+PLUS)$/,'')||s;};
  want=plain(want);have=plain(have);
  const base=s=>s.split(/[-+ _]/)[0];if(!have)return 2;if(!want||want===have)return 0;
