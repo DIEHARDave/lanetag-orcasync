@@ -232,7 +232,7 @@ The step remembers its last bed leveling and mesh area choices apart from the ot
 
 ### Sovol M1D (stock firmware)
 
-The plugin works with the M1D as Sovol ships it, no custom firmware needed. *Needs a version newer than 0.11.4: until that release, install `lanetag_orcasync.py` from this repository [by hand](#install).*
+The plugin works with the M1D as Sovol ships it, no custom firmware needed. *Needs version 0.12 or later.*
 
 - **Copy and mirror** from regular OrcaSlicer: one button sets up your printer preset, then you pick the mode for each plate. See [Sovol M1D copy and mirror](#sovol-m1d-copy-and-mirror).
 - **Seven heads:** the export window lists T0-T6 with the filament set for each head, and you pick a head for each tool. It reads the printer's own filament list and sensors when nothing else fills `lane_data`.
