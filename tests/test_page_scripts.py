@@ -1,5 +1,6 @@
 """The pages' JavaScript must parse: one syntax error and the export window never opens (exports then
 fall back to the automatic picks after 8 seconds). Needs Node.js; skipped without it."""
+import json
 import os
 import re
 import shutil
@@ -34,6 +35,27 @@ class PageScriptTest(unittest.TestCase):
 
     def test_lanetag_tab(self):
         self.check(osp.PAGE)
+
+    def test_m1d_section_hides_once_set_up(self):
+        script = osp.PAGE[osp.PAGE.index("const M1D_TEXT"):osp.PAGE.index("function renderSteps")]
+        run = """
+const nodes = {};
+const $ = id => nodes[id] = nodes[id] || {dataset: {}, hidden: true, textContent: ''};
+const orca = {postMessage() {}};
+%s
+const out = [];
+const step = m => { renderM1d(m); out.push(!$('m1dSec').hidden); };
+step({m1d: ''}); step({m1d: 'ready'}); step({m1d: 'old'}); step({m1d: 'setup'});
+step({m1d: 'ready'});                                     // the status poll can beat the button's reply
+step({m1d: 'ready', m1d_done: true, m1d_note: 'Save'});   // the note shows
+step({m1d: 'ready'}); out.push($('m1dStatus').textContent);
+step({m1d: ''}); step({m1d: 'ready'}); step({m1d: 'setup'}); out.push($('m1dSetup').disabled);
+console.log(JSON.stringify(out));
+""" % script
+        result = subprocess.run([NODE, "-e", run], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr[-600:])
+        self.assertEqual(json.loads(result.stdout), [False, False, True, True, False, True, True, "Save",
+                                                     False, False, True, False])
 
     def test_spoolman_tab(self):
         self.check(osp.TAB_PAGE)

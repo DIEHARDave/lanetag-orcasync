@@ -5614,7 +5614,7 @@ $('stepAdd').onclick = () => {
   $('stepAdd').disabled = true;
   orca.postMessage({command: 'process_steps_add', names: names});
 };
-const M1D_TEXT = {setup: 'This printer preset is not set up yet.', ready: 'This printer preset is set up.',
+const M1D_TEXT = {setup: 'This printer preset is not set up yet.',
   old: 'This needs an OrcaSlicer with IDEX modes and a printer preset with the M1D\'s seven nozzles.'};
 $('m1dSetup').onclick = () => {
   $('m1dSetup').disabled = true;
@@ -5622,9 +5622,10 @@ $('m1dSetup').onclick = () => {
   orca.postMessage({command: 'm1d_setup'});
 };
 function renderM1d(m) {
-  if (m.m1d !== undefined && $('m1dSec').dataset.state !== m.m1d) {
+  if (m.m1d !== undefined && ($('m1dSec').dataset.state !== m.m1d || m.m1d_done)) {
     $('m1dSec').dataset.state = m.m1d;
-    $('m1dSec').hidden = !m.m1d;
+    // Set up: nothing left to do here. Right after the button it stays, for its note to save the preset.
+    $('m1dSec').hidden = !m.m1d || (m.m1d === 'ready' && !m.m1d_done);
     $('m1dStatus').textContent = M1D_TEXT[m.m1d] || '';
   }
   if (m.m1d !== undefined || m.m1d_done) $('m1dSetup').disabled = $('m1dSec').dataset.state !== 'setup';
