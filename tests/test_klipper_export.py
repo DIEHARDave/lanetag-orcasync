@@ -808,6 +808,21 @@ class M1DDualTest(unittest.TestCase):
                           "M107\nSET_FAN_SPEED FAN=fan1 SPEED=0\n;M106 S9\nM1060\n" % mode, "".join(out))
             self.assertEqual(osp.m1d_prepare(out)[0], out)  # once; SovolSlicer's files have their own
 
+    def test_part_fans_follow_the_head(self):
+        text = ("; PRINT_MODE: MULTI\nT0\nM106 S0\nG1 X1\nM106 S255\nT1\nG1 X2\nM106 S51\nT6 ; next\nG1 X3\n"
+                "M107\nT0\nEND_PRINT\n")
+        out, problems = osp.m1d_prepare(text.splitlines(True))
+        self.assertEqual(problems, [])
+        on = "SET_FAN_SPEED FAN=fan1 SPEED=%s\nSET_FAN_SPEED FAN=fan0 SPEED=%s\n"
+        want = text.replace("T1\n", "T1\n" + on % ("1", "0")).replace("next\n", "next\n" + on % ("0.2", "0")) \
+            .replace("M107\nT0\n", "M107\nT0\n" + on % ("0", "0"))
+        self.assertEqual("".join(out), want)
+        self.assertEqual(osp.m1d_prepare(out)[0], out)
+        moved = "".join(osp.klipper_retool(out, {0: 3, 1: 0, 6: 6}, {0, 1, 6}))  # the fans go with the heads
+        self.assertIn("\nT0\nSET_FAN_SPEED FAN=fan0 SPEED=1\nSET_FAN_SPEED FAN=fan1 SPEED=0\n", moved)
+        for other in (text.replace("; PRINT_MODE: MULTI\n", ""), "; PRINT_MODE: MULTI\nT0\nM106 S9\nG1 X1\n"):
+            self.assertEqual("".join(osp.m1d_prepare(other.splitlines(True))[0]), other)
+
     def test_no_right_head(self):
         text = dual_gcode().replace("\nT1\nCOPY_PRINT", "\nCOPY_PRINT")
         self.assertIn("without picking a right head", osp.m1d_prepare(text.splitlines(True))[1][0])

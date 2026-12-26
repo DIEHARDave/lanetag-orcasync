@@ -4275,8 +4275,36 @@ def m1d_dual(lines):
     return None
 
 
+def m1d_fan_speed(m):
+    """The speed (0-1) of an M106 or M107 line M1D_PART_FAN matched, as text."""
+    return "%g" % (0 if m.group(1) == "7" else round(min(float(m.group(2) or 255) / 255, 1), 3))
+
+
+def m1d_head_fans(lines):
+    """An M1D file for heads printing in turn: set both part fans after each head change, as SovolSlicer does.
+    OrcaSlicer sends M106 before the change, so the old head's fan keeps running and the new head's stays off.
+    Files with fan1 lines (SovolSlicer's, or done already) and other printers' files are unchanged."""
+    if not any(M1D_MODE_LINE.match(line) for line in lines) or \
+            any((m := M1D_FAN.match(line)) and m.group(2) == "1" for line in lines):
+        return lines
+    out, speed = [], None  # speed: None before the first M106
+    for line in lines:
+        out.append(line)
+        m = M1D_PART_FAN.match(line)
+        if m:
+            speed = m1d_fan_speed(m)
+        m = RETOOL_TCMD.match(line)
+        if m and speed is not None:
+            newline = "\r\n" if line.endswith("\r\n") else "\n"
+            docked = int(m.group(2)) != 0
+            out += ["SET_FAN_SPEED FAN=fan1 SPEED=%s%s" % (speed if docked else "0", newline),
+                    "SET_FAN_SPEED FAN=fan0 SPEED=%s%s" % ("0" if docked else speed, newline)]
+    return out
+
+
 def m1d_prepare(lines):
-    """Make an M1D copy or mirror file printable; returns (lines, problems), any other file unchanged.
+    """Make an M1D copy or mirror file printable; returns (lines, problems). Other M1D files get their part fans
+    (m1d_head_fans), any other file is unchanged.
     OrcaSlicer names the right head's extruder extruder1, which the M1D doesn't have (flexible_extruder prints
     for all six docked heads): Klipper would stop the print there. With one filament in the project it leaves
     the right head's later temperature and pressure advance out: they become the left head's. The right head's
@@ -4284,7 +4312,7 @@ def m1d_prepare(lines):
     lines the printer reads are added when missing. Problems: no right head, or a part too wide for the mode."""
     dual = m1d_dual(lines)
     if not dual:
-        return lines, []
+        return m1d_head_fans(lines), []
     mode, right, at = dual["mode"], dual["right"], dual["at"]
     if right is None:
         return lines, ["the file starts %s mode without picking a right head (T1-T6) first" % mode]
@@ -4313,8 +4341,7 @@ def m1d_prepare(lines):
         out.append(line)
         m = M1D_PART_FAN.match(code) if fans else None
         if m:
-            speed = 0 if m.group(1) == "7" else min(float(m.group(2) or 255) / 255, 1)
-            out.append("SET_FAN_SPEED FAN=fan1 SPEED=%g%s" % (round(speed, 3), newline))
+            out.append("SET_FAN_SPEED FAN=fan1 SPEED=%s%s" % (m1d_fan_speed(m), newline))
     if ours:
         extra = {}
         if not any(is_right for _i, is_right in temps):
@@ -8983,13 +9010,13 @@ if orca is not None:
                        "klipper": lambda model: True}[printer]
             kept = "file unchanged"
             if printer == "klipper":  # also with the window off or the printer offline: without this an M1D
-                # copy or mirror file from OrcaSlicer stops at its first pressure advance line
+                # copy or mirror file from OrcaSlicer stops at its first pressure advance line, and heads print uncooled
                 changed, problems = m1d_prepare_file(ctx.gcode_path)
                 if problems:
                     return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError,
                                                         "LaneTag: " + "; ".join(problems))
                 if changed:
-                    kept = "heads not picked, only the copy/mirror lines fixed"
+                    kept = "heads not picked, only the Sovol M1D's own lines fixed"
             if settings[EXPORT_KEY] == "off" or not matches(ctx.config_value("printer_model")):
                 return orca.ExecutionResult.success()
             host = cfg["printer_url"] or (ctx.config_value("print_host") or "").strip()
