@@ -1,9 +1,15 @@
 """LaneTag Klipper export: any other Klipper printer (one toolhead, or AFC lanes)."""
+import json
 import os
 import shutil
+import socket
+import struct
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -264,6 +270,124 @@ class SovolM1DMoonraker(HeadsMoonraker):
         if names == ("toolchanger",):
             return {"toolchanger": {"tool_number": 0, "tool_numbers": list(range(7))}}
         return super().query(*names)
+
+
+def ws_frame(text, kind=1, fin=True):
+    data = text.encode()
+    size = bytes([len(data)]) if len(data) < 126 else bytes([126]) + struct.pack(">H", len(data))
+    return bytes([(0x80 if fin else 0) | kind]) + size + data
+
+
+class ScreenService:
+    """The Sovol M1D screen's websocket: answers one request with the given frames and keeps what it got."""
+
+    def __init__(self, frames, status=b"101 Switching Protocols"):
+        self.frames, self.status, self.request, self.head = frames, status, None, b""
+        self.server = socket.create_server(("127.0.0.1", 0))
+        self.port = self.server.getsockname()[1]
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        link, _address = self.server.accept()
+        with link:
+            stream = link.makefile("rb")
+            while not self.head.endswith(b"\r\n\r\n"):
+                self.head += stream.read(1)
+            link.sendall(b"HTTP/1.1 " + self.status + b"\r\n\r\n")
+            if self.status.startswith(b"101"):
+                _first, size = stream.read(2)
+                size &= 0x7f
+                size = struct.unpack(">H", stream.read(2))[0] if size == 126 else size
+                mask = stream.read(4)
+                self.request = json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(stream.read(size))))
+                link.sendall(b"".join(self.frames))
+            self.done.wait(5)
+
+    def close(self):
+        self.done.set()
+        self.server.close()
+        self.thread.join(5)
+
+
+SOVOL_ANSWER = json.dumps({"id": 1, "method": 0, "origin": 8, "type": 1, "version": "1.0", "result": {
+    "T0": {"filament_color": "#ff0000", "filament_supplier": "Sovol", "filament_type": "PLA"},
+    "T1": {"filament_color": "#00ff80", "filament_supplier": "Sovol", "filament_type": "SILK-PLA"},
+    "T2": {"filament_color": "#ffffff", "filament_supplier": "Sovol", "filament_type": "PETG"}}})
+
+
+class SovolListTest(unittest.TestCase):
+    """The M1D's own filament list and sensors, for the heads lane_data says nothing about."""
+
+    def ask(self, frames, timeout=2.0, **kwargs):
+        service = ScreenService(frames, **kwargs)
+        try:
+            with mock.patch.object(osp, "SOVOL_LIST_PORT", service.port), \
+                    mock.patch.object(osp, "SOVOL_LIST_TIMEOUT", timeout):
+                return osp.sovol_filaments(mock.Mock(url="http://127.0.0.1:7125")), service
+        finally:
+            service.close()
+
+    def lanes(self, printer, listed=None):
+        with mock.patch.object(osp, "sovol_filaments", return_value=listed or {}) as asked:
+            info = osp.kiln_printer(printer, printer.objects, "klipper")
+        return {lane["lane"] - 1: lane for lane in info["lanes"]}, asked
+
+    def m1d(self, present, lanes=None, enabled=True):
+        names = {"filament_switch_sensor " + ("fil_t%d" % n if n else "nozzle_filament_0"): n for n in range(7)}
+
+        class Printer(SovolM1DMoonraker):
+            def query(self, *asked):
+                if asked and all(name in names for name in asked):
+                    return {name: {"enabled": enabled, "filament_detected": names[name] in present} for name in asked}
+                return super().query(*asked)
+        printer = Printer(lanes)
+        printer.objects += ["user_config"] + list(names)
+        return printer
+
+    def test_reads_the_list_past_the_greeting_a_ping_and_split_frames(self):
+        found, service = self.ask([ws_frame('{"message":"Welcome to the WebSocket server!"}'), ws_frame("", kind=9),
+                                   ws_frame(SOVOL_ANSWER[:200], fin=False), ws_frame(SOVOL_ANSWER[200:], kind=0)])
+        self.assertEqual(found, {0: ("PLA", "#FF0000"), 1: ("PLA-SILK", "#00FF80"), 2: ("PETG", "#FFFFFF")})
+        # The service's other methods change things: only ever SovolSlicer's read
+        service.request.pop("timestamp")
+        self.assertEqual(service.request, {"version": "1.0", "origin": 8, "type": 1, "id": 1, "method": 0,
+                                           "ack_enable": True, "params_type": 0})
+
+    def test_a_service_that_never_answers_or_refuses_gives_nothing_in_time(self):
+        start = time.monotonic()
+        self.assertEqual(self.ask([ws_frame("", kind=9)], timeout=0.3)[0], {})
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual(self.ask([], status=b"404 Not Found")[0], {})
+        with mock.patch.object(osp, "websocket_ask", side_effect=RuntimeError("not allowed")):
+            self.assertEqual(osp.sovol_filaments(mock.Mock(url="http://127.0.0.1:7125")), {})
+
+    def test_sensors_say_which_heads_hold_filament(self):
+        listed = {n: ("PLA", "#FFFFFF") for n in range(7)}
+        lanes, _asked = self.lanes(self.m1d({0, 1, 6}), listed)
+        self.assertEqual([n for n in lanes if lanes[n]["loaded"]], [0, 1, 6])
+        self.assertFalse(any(lane["unknown"] for lane in lanes.values()))
+        lanes, _asked = self.lanes(self.m1d(set(), enabled=False), listed)  # sensors off: the list alone
+        self.assertTrue(all(lane["loaded"] for lane in lanes.values()))
+
+    def test_lane_data_wins_and_the_list_fills_the_rest(self):
+        lanes, _asked = self.lanes(self.m1d({0, 1}, lanes={1: 8}), {0: ("PLA", "#FF0000"), 1: ("ABS", "#123456")})
+        self.assertEqual((lanes[1]["material"], lanes[1]["spool"]), ("PETG", 8))
+        self.assertEqual((lanes[0]["material"], lanes[0]["color"], lanes[0]["loaded"]), ("PLA", "#FF0000", True))
+        self.assertFalse(lanes[2]["loaded"])
+
+    def test_no_list_leaves_heads_unknown_not_empty(self):
+        lanes, _asked = self.lanes(self.m1d({0, 1}))
+        self.assertEqual([n for n in lanes if lanes[n]["unknown"]], [0, 1])
+
+    def test_other_printers_are_never_asked(self):
+        for printer in (HeadsMoonraker(), SovolM1DMoonraker()):  # the second: seven tools, not Sovol's firmware
+            lanes, asked = self.lanes(printer)
+            asked.assert_not_called()
+            self.assertTrue(all(lane["unknown"] for lane in lanes.values()))
+        lanes, _asked = self.lanes(HeadsMoonraker({0: 7}))  # something writes lane_data: a missing head is empty
+        self.assertFalse(lanes[1].get("unknown"))
 
 
 class SovolM1DHeadsTest(unittest.TestCase):

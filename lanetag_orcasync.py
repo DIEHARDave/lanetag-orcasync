@@ -46,10 +46,12 @@ Filament ids for Spoolman
     parent; Sync slots then puts your preset in. The extra field is created when missing.
 """
 
+import base64
 import json
 import os
 import queue
 import re
+import socket
 import struct
 import tempfile
 import threading
@@ -3641,6 +3643,8 @@ def kiln_printer(moonraker, objects, platform="kiln"):
         if len(heads) > 1:  # a toolchanger / IDEX printer: one filament per head
             info["heads"] = heads
             info["lanes"] += klipper_head_lanes(moonraker, heads)
+            if info["shared_extruder"] and SOVOL_LIST_OBJECT in objects:
+                sovol_head_lanes(moonraker, objects, info["lanes"])
         else:
             info["lanes"].append(klipper_head_lane(moonraker))
     elif not info["afc"]:
@@ -3721,7 +3725,151 @@ def klipper_head_lanes(moonraker, heads):
         lanes.append({"lane": head + 1, "name": "T%d" % head, "label": "Head T%d" % head,
                       "material": material or "", "color": normalize_color(color),
                       "loaded": bool(spool or material), "spool": spool, "spool_name": ""})
+    if not found:  # nothing writes lane_data: the heads' filament isn't known, which is not the same as empty
+        for lane in lanes:
+            lane["unknown"] = True
     return lanes
+
+
+# The Sovol M1D keeps each head's filament (type and color, as set on its screen) in its own file. Moonraker
+# doesn't share it; the screen's service does, on a websocket. SOVOL_LIST_REQUEST is the read SovolSlicer's own
+# "Synchronize M1D filament information" sends. The service's other methods change things: send only this one.
+SOVOL_LIST_OBJECT = "user_config"  # Sovol's Klipper module, on no other printer
+SOVOL_LIST_PORT = 8888
+SOVOL_LIST_TIMEOUT = 3.0  # seconds for all of it
+SOVOL_LIST_LIMIT = 1 << 20
+SOVOL_LIST_REQUEST = {"version": "1.0", "origin": 8, "type": 1, "id": 1, "method": 0, "ack_enable": True,
+                      "params_type": 0}
+
+
+def websocket_ask(host, port, request, wanted, timeout):
+    """Send one JSON request to ws://host:port/ and return the first JSON object for which wanted(object) is true.
+    None when none comes within timeout seconds; OSError when the printer can't be reached."""
+    end = time.monotonic() + timeout
+    with socket.create_connection((host, port), timeout=timeout) as link:
+        data = b""
+
+        def read(size):
+            """The next size bytes."""
+            nonlocal data
+            while len(data) < size:
+                left = end - time.monotonic()
+                if left <= 0 or size > SOVOL_LIST_LIMIT:
+                    raise EOFError
+                link.settimeout(left)
+                chunk = link.recv(65536)
+                if not chunk:
+                    raise EOFError
+                data += chunk
+            out, data = data[:size], data[size:]
+            return out
+
+        def send(kind, payload):
+            mask = os.urandom(4)  # a client has to mask what it sends
+            size = bytes([0x80 | len(payload)]) if len(payload) < 126 else (
+                bytes([0x80 | 126]) + struct.pack(">H", len(payload)))
+            link.sendall(bytes([0x80 | kind]) + size + mask
+                         + bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload)))
+
+        try:
+            link.sendall(("GET / HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                          "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (
+                              host, port, base64.b64encode(os.urandom(16)).decode())).encode())
+            head = b""
+            while not head.endswith(b"\r\n\r\n"):
+                head += read(1)
+                if len(head) > 8192:
+                    return None
+            if head.split(b" ", 2)[1:2] != [b"101"]:
+                return None
+            send(1, json.dumps(request).encode())
+            message = b""
+            while True:
+                first, size = read(2)
+                size &= 0x7f
+                if size >= 126:
+                    size = int.from_bytes(read(2 if size == 126 else 8), "big")
+                payload, kind = read(size), first & 0x0f
+                if kind == 8:
+                    return None
+                if kind == 9:
+                    send(10, payload)
+                if kind >= 8:
+                    continue
+                message = payload if kind else message + payload
+                if len(message) > SOVOL_LIST_LIMIT:
+                    return None
+                if not first & 0x80:
+                    continue
+                try:
+                    answer = json.loads(message.decode("utf-8"))
+                except ValueError:
+                    continue
+                if isinstance(answer, dict) and wanted(answer):
+                    return answer
+        except (EOFError, socket.timeout):
+            return None
+
+
+def sovol_filaments(moonraker):
+    """{head: (material, color)} from the Sovol M1D's own filament list, {} when it can't be read."""
+    host = urllib.parse.urlsplit(moonraker.url).hostname
+    request = dict(SOVOL_LIST_REQUEST, timestamp=int(time.time() * 1000))
+    try:
+        answer = websocket_ask(host, SOVOL_LIST_PORT, request,
+                               lambda a: a.get("method") == 0 and isinstance(a.get("result"), dict),
+                               SOVOL_LIST_TIMEOUT)
+    except Exception as error:  # also OrcaSlicer's refusal of the connection: the list is only a help
+        log_event("debug", "sovol_list_failed", host=moonraker.url, error=str(error))
+        return {}
+    if answer is None:
+        log_event("debug", "sovol_list_failed", host=moonraker.url, error="no answer")
+        return {}
+    found = {}
+    for name, slot in answer["result"].items():
+        m = re.match(r"T(\d+)$", name)
+        if m and isinstance(slot, dict) and clean_text(slot.get("filament_type")):
+            material = clean_text(slot["filament_type"])
+            found[int(m.group(1))] = ("PLA-SILK" if material.upper() == "SILK-PLA" else material,
+                                      normalize_color(slot.get("filament_color")))
+    return found
+
+
+def sovol_filament_present(moonraker, objects):
+    """{head: True/False} from the Sovol M1D's filament sensors; a head whose sensor is off or missing is left out."""
+    sensors = {}
+    for name in objects:
+        m = re.match(r"filament_switch_sensor (?:fil_t(\d+)|nozzle_filament_0)$", name)
+        if m:
+            sensors[name] = int(m.group(1) or 0)
+    try:
+        status = moonraker.query(*sensors) if sensors else {}
+    except RuntimeError:
+        return {}
+    present = {}
+    for name, head in sensors.items():
+        state = status.get(name) or {}
+        if state.get("enabled") and isinstance(state.get("filament_detected"), bool):
+            present[head] = state["filament_detected"]
+    return present
+
+
+def sovol_head_lanes(moonraker, objects, lanes):
+    """Fill in the heads lane_data says nothing about: the sensor tells whether there is filament, Sovol's own list
+    what it is. The list alone can't tell: it keeps a type and color for an empty head too."""
+    open_lanes = [lane for lane in lanes if not lane["loaded"]]
+    if not open_lanes:
+        return
+    listed, present = sovol_filaments(moonraker), sovol_filament_present(moonraker, objects)
+    for lane in open_lanes:
+        head = lane["lane"] - 1
+        if present.get(head) is False:
+            lane["unknown"] = False
+        elif head in listed:
+            material, color = listed[head]
+            lane.update(material=material, color=color, loaded=True, unknown=False)
+        else:
+            lane["unknown"] = True
 
 
 # A multi-head file names its tools in more places than T<n>: the temperature commands Orca writes for a
