@@ -261,7 +261,7 @@ There is no adaptive mesh for the M1D: its firmware extends a mesh in a straight
 
 SovolSlicer has the M1D's copy and mirror modes built in. OrcaSlicer (2.5.4) has them for IDEX printers in general, and this plugin sets them up for the M1D: the fixed left head T0 and one docked right head (T1-T6) print the same part at once.
 
-**Experimental.** Copy has printed on a stock M1D from OrcaSlicer 2.5.4. Mirror from OrcaSlicer is only compared with SovolSlicer's files so far, not printed. Watch your first print and keep it small.
+**New.** Copy and mirror have each printed on a stock M1D from OrcaSlicer 2.5.4, with small PLA parts on heads T0 and T1. Watch your first print and keep it small.
 
 1. Select your M1D printer preset. **Sovol M1D copy and mirror** is at the top of the LaneTag tab: press **Set up copy and mirror**. It changes the preset as an unsaved edit: save it to keep it. You do this once, and one printer preset does every kind of print. The section shows for a printer preset whose model or name has "M1D" in it, and not in SovolSlicer. Once the preset is set up, the section is hidden. Right after you press the button it stays, with the reminder to save, until you restart OrcaSlicer or select another printer. It comes back if the preset needs the button again, for example when you didn't save it or an update changes the block.
 2. Add the **LaneTag Klipper export** step to the process preset, if it isn't there. OrcaSlicer names the right head's extruder `extruder1`, which the M1D doesn't have, so without the step a filament with pressure advance stops the print at the start.

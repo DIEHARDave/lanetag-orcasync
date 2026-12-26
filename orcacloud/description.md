@@ -9,7 +9,7 @@ Your own filament presets in OrcaSlicer's slots, from the Spoolman spools loaded
 - **Filament settings ↔ Spoolman.** Temperatures (every plate type, first layer, range, chamber), flow ratio, max volumetric speed, pressure advance, shrinkage and cooling, stored on each Spoolman filament. Sync by hand in either direction, or automatically: to Spoolman when you save a preset, or from Spoolman when OrcaSlicer starts. Only what your preset changes is stored, and an empty Spoolman field never changes a preset.
 - **Spoolman tab.** Spoolman's own web interface inside OrcaSlicer.
 - **Export windows.** At export, pick the lane or head for each tool, bed leveling and timelapse: Snapmaker U1, Flashforge Creator 5 and AD5X on Z-Mod, AD5X on Kiln OS, and any other Klipper printer (AFC lanes, or a check that the loaded spool fits the file). Add the step to the print preset's Plugins list.
-- **Sovol M1D, stock firmware.** Print from regular OrcaSlicer on all seven heads, with the M1D's copy and mirror modes: one button sets up your printer preset, then you pick the mode for each plate. Nothing has to be installed on the printer. (Experimental: copy has printed on a real M1D, mirror not yet.)
+- **Sovol M1D, stock firmware.** Print from regular OrcaSlicer on all seven heads, with the M1D's copy and mirror modes: one button sets up your printer preset, then you pick the mode for each plate. Nothing has to be installed on the printer. (New: copy and mirror have each printed on a real M1D, so watch your first print.)
 
 ### Requirements
 

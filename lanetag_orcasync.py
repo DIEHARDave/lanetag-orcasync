@@ -5351,7 +5351,7 @@ through Primary (a normal print), copy and mirror, and right-click lists them.</
 <p class="note">Put the part on the left half of the plate, and the right head's filament in slot 2. The LaneTag
 Klipper export step has to be in the process preset: it lets you pick the right head, and without it a filament with
 pressure advance stops the print at the start. The button also adds the nozzle heating a normal print needs before
-its first layer. <b>Experimental: copy has printed on an M1D, mirror not yet, so watch the first print.</b></p>
+its first layer. <b>New: copy and mirror have each printed on an M1D, with small parts. Watch the first print.</b></p>
 </section>
 <div class="top">
 <div class="row"><b>Printer</b> <span id="printer">…</span></div>
