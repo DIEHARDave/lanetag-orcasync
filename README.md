@@ -73,6 +73,8 @@ The sync to use most of the time. It reads what is loaded on the printer and map
 
 On a printer with more than one head (Snapmaker U1, Creator 5, Sovol M1D …), open the printer preset in OrcaSlicer, go to **Printer settings → Multimaterial** and set the **extruder count** higher than any file you print will need: 10 to 12 is a good number. Save the preset. When you open a file that has more filaments than the selected printer's extruder count and then switch to that printer, OrcaSlicer removes the filaments past that count from the plate's list. A high count keeps them all, and the export window still sends each tool to a real head or lane.
 
+A tool sent to a head prints with the filament in that head. So this doesn't add colors: a Sovol M1D still prints with up to seven filaments at a time. See [More than seven filaments on a plate](#more-than-seven-filaments-on-a-plate).
+
 ## Sync Filament List from Printer
 
 The simplest sync, like the AMS Sync button: it replaces your filament list with what the printer has loaded, each slot getting your preset for the Spoolman spool in that lane. It is harder to predict than [Sync and Map to Filament List](#sync-and-map-to-filament-list-recommended), and usually not what you want for a plate that is already set up: **it overwrites the slots and their colors**, so the colors in your print can change or swap, and the list can only hold as many filaments as the printer detects as loaded right now.
@@ -243,6 +245,18 @@ The plugin works with the M1D as Sovol ships it, no custom firmware needed. *Nee
 - Scan a spool's NFC tag with a USB reader and pick the head it is on. Its material, color and temperatures go onto Sovol's own screen too, where SovolSlicer's sync reads them.
 - Each head's Spoolman spool shows up in this plugin, so both syncs and the export window use *your* preset for that spool.
 - Spoolman books the filament on the spool in the head that prints. Spoolman needs a `[spoolman]` section in the printer's `moonraker.conf`, which the stock firmware doesn't have.
+
+### More than seven filaments on a plate
+
+The M1D has seven heads, but a plate can use more filaments than that, for example a model painted in nine colors:
+
+1. In OrcaSlicer, open the printer preset, go to **Printer settings → Multimaterial** and raise the **extruder count** to at least the number of filaments on the plate. Save the preset. If **Sovol M1D copy and mirror** shows up again on the LaneTag tab afterwards, press its button and save once more.
+2. Slice and export as usual. The export window lists every tool, T7 and up too.
+3. Pick one of the heads T0-T6 for each tool. Two or more tools can share a head: give tools that may print in the same filament the same head, for example two similar shades of red.
+
+Every tool on a shared head prints with the one spool in that head. The export stops if a tool has no real head, or if the head can't reach the part. This is for normal prints, not copy or mirror.
+
+*Tested with a nine-filament file sliced by OrcaSlicer 2.5.4, not on a printer yet.*
 
 ### Sovol M1D bed leveling
 

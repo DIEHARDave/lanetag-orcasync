@@ -586,6 +586,30 @@ class M1DRetoolTest(unittest.TestCase):
         finally:
             test.tearDown()
 
+    def test_more_tools_than_heads(self):
+        # an extruder count raised past the seven heads: the extra tool shares a real head
+        text = m1d_gcode(x0=100).replace("T1\n", "T8\n")
+        for old, new in (("= 4.20, 1.50", "= 4.20" + ", 0.00" * 7 + ", 1.50"),
+                         ("= #D01010;#000000", "= #D01010" + ";#000000" * 8), ("= PLA;PETG", "= PLA" + ";PETG" * 8),
+                         ("= 1;2\n", "= 1;2;3;4;5;6;7;8;9\n")):
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        self.assertIn("\nT8\n", text)
+        test = KlipperHeadsTest("test_mismatch_stops")
+        test.setUp()
+        try:
+            for head, ok in ((1, True), (9, False)):  # head 1 = T0, which the file's T0 prints on too; 9 = T8
+                with open(test.path, "w", newline="") as handle:
+                    handle.write(text)
+                done, note, _ = test.export(SovolM1DMoonraker({n: 8 for n in range(7)}), review=lambda job, refresh:
+                                            ("apply", {"map": {str(t["tool"]): 1 if t["tool"] == 0 else head
+                                                               for t in job["tools"]}}))
+                self.assertEqual(done, ok, note)
+                code = [line for line in test.read().splitlines() if not line.startswith(";")]
+                self.assertEqual("T8" in code, not ok)
+        finally:
+            test.tearDown()
+
     def test_selected_extruder_unknown_refused(self):
         self.assertIn("m1d_selected_extruder = 6", osp.klipper_retool_problems(
             self.lines(x0=100, selected=6), {1: 4})[0])
