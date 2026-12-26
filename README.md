@@ -236,6 +236,17 @@ The step remembers its last bed leveling and mesh area choices apart from the ot
 
 The plugin works with the M1D as Sovol ships it, no custom firmware needed. *Needs version 0.12 or later.*
 
+**Get the M1D profiles.** OrcaSlicer (2.5.4) has no M1D profile of its own, so there is a free bundle on Orca Cloud: **[Sovol M1D (LaneTag)](https://cloud.orcaslicer.com/b/44755deb88ec)**. It has the printer for 0.2, 0.4, 0.6 and 0.8 mm nozzles, 29 print profiles and 17 filaments, based on SovolSlicer's. Copy and mirror are already set up in it, and its print profiles already have the **LaneTag Klipper export** step.
+
+1. Subscribe to the bundle and install this plugin.
+2. Select the Sovol M1D with your nozzle size and open its connection settings (the Wi-Fi button next to the printer name). Type a name for your own copy at the top, for example `My M1D 0.4`.
+3. **Set Host Type to Moonraker.** Type the printer's IP address with the port, for example `192.168.1.50:7125`, press **Test**, then **OK**.
+4. Optional, to see the M1D's own plate: download **[Sovol_M1D_OrcaSlicer_Plate.zip](https://drive.google.com/file/d/1bYzhkYMeS00hpLyvKz_7Mftd5ZlMXXLQ/view)** and extract it to a folder you will keep, on Windows `C:\Users\Public`. In your copy of the printer, open **Basic information → Printable area → Set…**, load the `.png` as the texture and the `.stl` as the model, and save. The bundle can't carry these two files yet. Printing works without them.
+
+*All four nozzle sizes are test sliced with OrcaSlicer 2.5.4. Only 0.4 mm has printed.*
+
+What the plugin adds:
+
 - **Copy and mirror** from regular OrcaSlicer: one button sets up your printer preset, then you pick the mode for each plate. See [Sovol M1D copy and mirror](#sovol-m1d-copy-and-mirror).
 - **Seven heads:** the export window lists T0-T6 with the filament set for each head, and you pick a head for each tool. It reads the printer's own filament list and sensors when nothing else fills `lane_data`.
 - **Bed leveling:** a full scan or the last saved mesh. See [Sovol M1D bed leveling](#sovol-m1d-bed-leveling).
@@ -277,7 +288,7 @@ SovolSlicer has the M1D's copy and mirror modes built in. OrcaSlicer (2.5.4) has
 
 **New.** Copy and mirror have each printed on a stock M1D from OrcaSlicer 2.5.4, with small PLA parts on heads T0 and T1. Watch your first print and keep it small.
 
-1. Select your M1D printer preset. **Sovol M1D copy and mirror** is at the top of the LaneTag tab: press **Set up copy and mirror**. It changes the preset as an unsaved edit: save it to keep it. You do this once, and one printer preset does every kind of print. The section shows for a printer preset whose model or name has "M1D" in it, and not in SovolSlicer. Once the preset is set up, the section is hidden. Right after you press the button it stays, with the reminder to save, until you restart OrcaSlicer or select another printer. It comes back if the preset needs the button again, for example when you didn't save it or an update changes the block.
+1. With the [Orca Cloud bundle](#sovol-m1d-stock-firmware), skip to step 3: its profiles have steps 1 and 2 done. Otherwise select your M1D printer preset. **Sovol M1D copy and mirror** is at the top of the LaneTag tab: press **Set up copy and mirror**. It changes the preset as an unsaved edit: save it to keep it. You do this once, and one printer preset does every kind of print. The section shows for a printer preset whose model or name has "M1D" in it, and not in SovolSlicer. Once the preset is set up, the section is hidden. Right after you press the button it stays, with the reminder to save, until you restart OrcaSlicer or select another printer. It comes back if the preset needs the button again, for example when you didn't save it or an update changes the block.
 2. Add the **LaneTag Klipper export** step to the process preset, if it isn't there. OrcaSlicer names the right head's extruder `extruder1`, which the M1D doesn't have, so without the step a filament with pressure advance stops the print at the start.
 3. Pick the plate's mode with the IDEX/IQEX mode icon, one of the small icons beside the plate: left-click goes through Primary, `copy` and `mirror`, right-click lists them. Primary is a normal print, with one filament or several. Each plate has its own mode. Leave **IDEX/IQEX Print Mode** in the process preset on `primary`: a mode set there also applies to every plate left on Primary. The left head's filament goes in slot 1, the right head's in slot 2. With one slot, both heads use its settings.
 4. Put the part on the left half of the plate. The other half is the right head's.
