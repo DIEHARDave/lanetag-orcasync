@@ -4251,6 +4251,8 @@ M1D_DUAL_LIMIT = {"copy": 180.0, "mirror": 147.0}
 M1D_PA_LINE = re.compile(r"^\s*SET_PRESSURE_ADVANCE\b", re.IGNORECASE)
 M1D_PA_EXTRUDER = re.compile(r"(\bEXTRUDER\s*=\s*)(\w+)", re.IGNORECASE)
 M1D_TEMP_LINE = re.compile(r"^\s*M10[49]\b", re.IGNORECASE)
+# The part fan. The printer's M106 and M107 drive only the active head's (fan0, the left head in these modes).
+M1D_PART_FAN = re.compile(r"^\s*M10([67])(?![0-9.])(?!.*\bP[1-9])(?:.*?\bS(\d+(?:\.\d+)?))?", re.IGNORECASE)
 IMEX_TEMP_NOTE = "set IMEX tool temperature"  # OrcaSlicer's comment on a copy/mirror file's temperatures
 
 
@@ -4277,8 +4279,9 @@ def m1d_prepare(lines):
     """Make an M1D copy or mirror file printable; returns (lines, problems), any other file unchanged.
     OrcaSlicer names the right head's extruder extruder1, which the M1D doesn't have (flexible_extruder prints
     for all six docked heads): Klipper would stop the print there. With one filament in the project it leaves
-    the right head's later temperature and pressure advance out: they become the left head's. The mode lines
-    the printer reads are added when missing. Problems: no right head, or a part too wide for the mode."""
+    the right head's later temperature and pressure advance out: they become the left head's. The right head's
+    part fan (fan1) follows the left one's, as in SovolSlicer's files: OrcaSlicer's M106 leaves it off. The mode
+    lines the printer reads are added when missing. Problems: no right head, or a part too wide for the mode."""
     dual = m1d_dual(lines)
     if not dual:
         return lines, []
@@ -4294,6 +4297,8 @@ def m1d_prepare(lines):
                           "the two heads would meet in the middle")]
     ours = any(line.startswith(M1D_BLOCK_START) for line in lines[:at])
     out, temps, advance = lines[:at + 1], [], []  # temps, advance: (index in out, is it the right head's)
+    fans = not any((m := M1D_FAN.match(line)) and m.group(2) == "1" for line in lines[at + 1:])
+    newline = "\r\n" if lines[at].endswith("\r\n") else "\n"
     for line in lines[at + 1:]:
         code = "" if line.startswith(";") else line.split(";", 1)[0]
         if M1D_PA_LINE.match(code):
@@ -4306,6 +4311,10 @@ def m1d_prepare(lines):
             m = RETOOL_TEMP.match(code)
             temps.append((len(out), bool(m) and int(m.group(2)) != 0))
         out.append(line)
+        m = M1D_PART_FAN.match(code) if fans else None
+        if m:
+            speed = 0 if m.group(1) == "7" else min(float(m.group(2) or 255) / 255, 1)
+            out.append("SET_FAN_SPEED FAN=fan1 SPEED=%g%s" % (round(speed, 3), newline))
     if ours:
         extra = {}
         if not any(is_right for _i, is_right in temps):
@@ -4322,7 +4331,6 @@ def m1d_prepare(lines):
                             code.rstrip() + " EXTRUDER=flexible_extruder") + sep + note
         for i in sorted(extra, reverse=True):
             out.insert(i + 1, extra[i] + ("\r\n" if out[i].endswith("\r\n") else "\n"))
-    newline = "\r\n" if lines[at].endswith("\r\n") else "\n"
     if not any(re.match(r";\s*print_mode\s*=", line, re.IGNORECASE) for line in out):
         end = max((i for i, line in enumerate(out) if re.match(r"\s*END_PRINT\b", line, re.IGNORECASE)),
                   default=len(out) - 1)

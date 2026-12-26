@@ -797,6 +797,17 @@ class M1DDualTest(unittest.TestCase):
         self.assertIn("END_PRINT\n; print_mode = MIRROR_PRINT\n", text)
         self.assertEqual(osp.m1d_prepare(out)[0], out)
 
+    def test_right_part_fan_follows(self):
+        fan = "\nM106 S0\nM106 S127 ; half\nM106 P2 S200\nM106\nM107\n;M106 S9\nM1060\n"
+        for mode in ("COPY", "MIRROR"):
+            text = dual_gcode(mode).replace("\n%s_PRINT\n" % mode, "\nM106 S50\n%s_PRINT%s" % (mode, fan))
+            out, problems = osp.m1d_prepare(text.splitlines(True))
+            self.assertEqual(problems, [])
+            self.assertIn("\nM106 S50\n%s_PRINT\nM106 S0\nSET_FAN_SPEED FAN=fan1 SPEED=0\nM106 S127 ; half\n"
+                          "SET_FAN_SPEED FAN=fan1 SPEED=0.498\nM106 P2 S200\nM106\nSET_FAN_SPEED FAN=fan1 SPEED=1\n"
+                          "M107\nSET_FAN_SPEED FAN=fan1 SPEED=0\n;M106 S9\nM1060\n" % mode, "".join(out))
+            self.assertEqual(osp.m1d_prepare(out)[0], out)  # once; SovolSlicer's files have their own
+
     def test_no_right_head(self):
         text = dual_gcode().replace("\nT1\nCOPY_PRINT", "\nCOPY_PRINT")
         self.assertIn("without picking a right head", osp.m1d_prepare(text.splitlines(True))[1][0])
