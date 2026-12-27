@@ -338,6 +338,34 @@ def normalize_color(value):
 SPOOL_VARIABLES = ("afc_spool_lane%d", "lanetag_slot%d_spool", "ff_nfc_slot%d_spool")
 
 
+def apply_head_spools(value, head_spools):
+    """lane_data with each lane's spool taken from LaneTag for Klipper's head_spools ({"0".."3": id or None},
+    the Snapmaker U1 on Kiln OS), which keeps the heads' spools there: SET_SPOOL_ID and the heads' readers go
+    to it, while the lane records come from HelixScreen and may lack the spool or hold an older one. A head it
+    has no spool for keeps the record's (HelixScreen may link one without telling it). Without head_spools
+    (other printers and firmwares) lane_data is unchanged."""
+    if not isinstance(head_spools, dict):
+        return value
+    kept = {}
+    for key, lane in (value or {}).items():
+        if isinstance(lane, dict) and str(lane.get("lane", "")) in head_spools:
+            spool = head_spools[str(lane.get("lane"))]
+            if isinstance(spool, int) and spool > 0 and spool != lane_spool_id(lane):
+                lane = dict(lane, spool_id=spool)
+                lane.pop("name", None)
+        kept[key] = lane
+    return kept
+
+
+def spoollink_running(objects):
+    """Whether PAXX SpoolLink keeps the Snapmaker U1's spool per head in print_task_config.filament_spool_id:
+    its `spoollink` object or its SET_SPOOL_ID macro. Without it (Kiln OS, stock) the field is a leftover in
+    the U1's print_task.json from an earlier SpoolLink, which nothing updates, so it must not override
+    lane_data (seen 2026-12-27: Kiln OS kept PAXX's [110, 109, 3, 118] and head 1 showed spool 110)."""
+    objects = set(objects or ())
+    return "spoollink" in objects or "gcode_macro SET_SPOOL_ID" in objects
+
+
 def head_spool_variables(print_task_config):
     """The Snapmaker U1's spool per head (print_task_config.filament_spool_id, which PAXX SpoolLink sets)
     as lanetag_slot<n>_spool variables, for fill_lane_spools. HelixScreen's U1 lane_data can lack spool_id
@@ -1744,9 +1772,15 @@ class Moonraker:
         if not any(isinstance(lane, dict) for lane in value.values()):
             return value
         try:
-            status = self.query("save_variables", "print_task_config")
+            status = self.query("save_variables", "print_task_config", "lanetag_klipper")
         except RuntimeError:
             status = {}
+        head_spools = (status.get("lanetag_klipper") or {}).get("head_spools")
+        if isinstance(head_spools, dict):
+            return apply_head_spools(value, head_spools)
+        if status.get("print_task_config") and not spoollink_running(
+                self._request("/printer/objects/list").get("result", {}).get("objects")):
+            status = dict(status, print_task_config=None)
         if status.get("print_task_config"):
             value = drop_stale_head_spools(value, status["print_task_config"], self._spool_color)
         if any(isinstance(lane, dict) and not lane_spool_id(lane) for lane in value.values()):

@@ -1351,6 +1351,49 @@ class ExportTest(unittest.TestCase):
         filled = osp.fill_lane_spools(lanes, variables)
         self.assertEqual([osp.lane_spool_id(filled[k]) for k in ("T0", "T1", "T2", "T3")], [111, 91, 66, None])
 
+    def test_u1_head_spools_only_with_spoollink(self):
+        self.assertTrue(osp.spoollink_running(["print_task_config", "spoollink"]))
+        self.assertTrue(osp.spoollink_running(["gcode_macro SET_SPOOL_ID"]))
+        # Kiln OS: lanetag-klipper's SET_SPOOL_ID is a command, not a macro object
+        self.assertFalse(osp.spoollink_running(["print_task_config", "lane_tags lanetag_klipper"]))
+        self.assertFalse(osp.spoollink_running(None))
+
+    def test_kiln_u1_head_spools_win(self):
+        # HelixScreen's records: T0 holds spool 78, T2 none; Kiln's blank lane1 for the same head as T0
+        lanes = {"T0": {"lane": "0", "spool_id": 78, "name": "SnapSpeed", "material": "PLA"},
+                 "T1": {"lane": "1", "spool_id": 109, "material": "PLA"},
+                 "T2": {"lane": "2", "spool_id": None, "material": "PLA"},
+                 "lane1": {"lane": "0", "spool_id": None, "material": ""}}
+        heads = {"0": 78, "1": None, "2": 3, "3": 118}
+        kept = osp.apply_head_spools(lanes, heads)
+        self.assertEqual([osp.lane_spool_id(kept[k]) for k in ("T0", "T1", "T2", "lane1")], [78, 109, 3, 78])
+        self.assertEqual(kept["T0"]["name"], "SnapSpeed")
+        self.assertIs(osp.apply_head_spools(lanes, None), lanes)
+        slots = {s[0]: s[1] for s in osp.lanes_from_lane_data(kept)}
+        self.assertEqual(slots, {1: 78, 2: 109, 3: 3})
+
+    def test_u1_leftover_head_spools_ignored_without_spoollink(self):
+        lanes = {"T0": {"lane": "0", "spool_id": 78, "color": "#94B7C9"}}
+        ptc = {"filament_spool_id": [110, 109, 3, 118],
+               "filament_color_rgba": ["94B7C9FF", "000000FF", "FF7F37FF", "DEE4E3FF"]}
+
+        class Fake(osp.Moonraker):
+            def __init__(self, objects):
+                self.objects = objects
+
+            def _request(self, path, missing=None):
+                if path.startswith("/server/database/item"):
+                    return {"result": {"value": dict(lanes)}}
+                return {"result": {"objects": self.objects}}
+
+            def query(self, *names):
+                return {"print_task_config": ptc, "save_variables": {"variables": {}}}
+
+            def _spool_color(self, spool_id):
+                return ""
+        self.assertEqual(osp.lane_spool_id(Fake(["print_task_config"]).lane_data()["T0"]), 78)
+        self.assertEqual(osp.lane_spool_id(Fake(["print_task_config", "spoollink"]).lane_data()["T0"]), 110)
+
     def test_u1_stale_head_spool_dropped(self):
         lanes = {"T0": {"lane": "0", "spool_id": 111, "color": "#1729AB"},
                  "T1": {"lane": "1", "spool_id": 91, "color": "#674B47"},
