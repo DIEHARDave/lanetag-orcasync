@@ -1966,6 +1966,7 @@ def printer_info(bundle):
             "nozzle": preset_nozzle(printer.config_value("nozzle_diameter"),
                                     _first(printer.config_value("nozzle_volume_type")))}
     info["m1d"] = m1d_preset_state(bundle, info)
+    info["kiln"] = KILN_PROBE.known(info["print_host"])
     return info
 
 
@@ -2466,9 +2467,15 @@ def is_c5_printer(model):
     return bool(re.search(r"\bCreator\s*5\b", str(model or ""), re.IGNORECASE))
 
 
-def is_kiln_printer(model):
-    """The printer preset's printer_model names an AD5X (Kiln OS runs on it; the printer itself says which)."""
-    return bool(re.search(r"\bAD5X\b", str(model or ""), re.IGNORECASE))
+# Printers Kiln OS runs on or is being ported to. Only for what the LaneTag tab offers and asks: the export step
+# runs for any model and lets the printer say whether it runs Kiln (kiln_export_target).
+KILN_MODELS = re.compile(r"\b(AD5X|Creator\s*5|T1|V400|Neptune\s*4\s*Max|U1|M1D|Kiln)\b", re.IGNORECASE)
+
+
+def is_kiln_printer(model, printer=""):
+    """The printer_model, or the preset's name (own presets often have no model), names a printer Kiln OS can
+    run on. The printer itself says whether it does."""
+    return any(KILN_MODELS.search(str(name or "")) for name in (model, printer))
 
 
 def is_zmod_printer(model):
@@ -2478,28 +2485,38 @@ def is_zmod_printer(model):
 
 EXPORT_PRINTERS = {"u1": "Snapmaker U1", "c5": "Creator 5", "ad5x": "AD5X"}
 
-# The export steps, and the printer models each one acts on (the step itself then asks the printer what
-# firmware it runs). A process preset without a step that fits the printer exports the file untouched:
+# The export steps, and the printers each one acts on, by printer_model and preset name (the step itself then
+# asks the printer what firmware it runs). A process preset without a step that fits the printer exports the file untouched:
 # no window, no lane map. Built-in process presets never hold one.
-EXPORT_STEPS = {"LaneTag U1 export": is_u1_printer, "LaneTag Zmod export": is_zmod_printer,
-                "LaneTag Kiln export": is_kiln_printer, "LaneTag Klipper export": lambda model: True}
+KILN_STEP = "LaneTag Kiln export"
+EXPORT_STEPS = {"LaneTag U1 export": lambda model, printer: is_u1_printer(model),
+                "LaneTag Zmod export": lambda model, printer: is_zmod_printer(model),
+                KILN_STEP: is_kiln_printer, "LaneTag Klipper export": lambda model, printer: True}
 
 
-def export_step_names(model):
-    """The export steps that fit printer_model, best first."""
+def export_step_names(model, printer=""):
+    """The export steps that fit printer_model (and the printer preset's name), best first."""
     if is_u1_printer(model):
-        return ["LaneTag U1 export"]
-    if is_kiln_printer(model):
-        return ["LaneTag Zmod export", "LaneTag Kiln export"]
-    if is_c5_printer(model):
-        return ["LaneTag Zmod export"]
-    return ["LaneTag Klipper export"]
+        names = ["LaneTag U1 export"]
+    elif is_zmod_printer(model):
+        names = ["LaneTag Zmod export"]
+    else:
+        names = ["LaneTag Klipper export"]
+    return names + ([KILN_STEP] if is_kiln_printer(model, printer) else [])
+
+
+def step_fits(step, info):
+    """True when step is a LaneTag export step that acts on the selected printer: by its model, and by whether
+    it runs Kiln OS once the printer said so (info["kiln"], KilnProbe; None: not known)."""
+    if step not in EXPORT_STEPS or not EXPORT_STEPS[step](info.get("printer_model") or "", info.get("printer") or ""):
+        return False
+    kiln = info.get("kiln")
+    return not (kiln is True and step == "LaneTag Zmod export" or kiln is False and step == KILN_STEP)
 
 
 def export_step_fits(info):
     """True when the active process preset holds a LaneTag export step that acts on the selected printer."""
-    model = info.get("printer_model") or ""
-    return any(step in EXPORT_STEPS and EXPORT_STEPS[step](model) for step in info.get("steps") or [])
+    return any(step_fits(step, info) for step in info.get("steps") or [])
 
 
 def export_step_warning(info, mode="show", step=None):
@@ -2508,9 +2525,9 @@ def export_step_warning(info, mode="show", step=None):
     one picked for this printer)."""
     if mode == "off" or not info.get("printer") or export_step_fits(info):
         return ""
-    model = info.get("printer_model") or ""
     ours = [name for name in info.get("steps") or [] if name in EXPORT_STEPS]
-    want = '"%s"' % step if step else " or ".join('"%s"' % name for name in export_step_names(model))
+    want = '"%s"' % step if step else " or ".join(
+        '"%s"' % name for name in export_step_names(info.get("printer_model") or "", info.get("printer") or ""))
     if ours:
         return ("The process preset's %s does nothing on this printer: add %s to the process preset's "
                 "Plugins list." % (" and ".join('"%s"' % step for step in ours), want))
@@ -2519,8 +2536,8 @@ def export_step_warning(info, mode="show", step=None):
             "can't hold one: save a copy first)." % want)
 
 
-# One export step per printer: picked on the LaneTag tab per print_host (an AD5X runs Zmod or Kiln OS, which
-# its printer_model can't tell), then written into the user's process presets for that printer, and added to
+# One export step per printer: picked on the LaneTag tab per print_host (the same printer can run Kiln OS or its
+# other firmware, which its printer_model can't tell; KilnProbe asks it), then written into the user's process presets for that printer, and added to
 # a built-in process preset as an unsaved edit when one is selected (built-in presets can't be saved).
 EXPORT_STEP_PICKS = "export_steps"  # settings: {print_host: step name}
 EXPORT_STEP_AUTO = "export_step_auto"  # settings: add | off (built-in process presets)
@@ -2528,15 +2545,17 @@ EXPORT_STEP_AUTO_CHOICES = ("add", "off")
 
 
 def export_step_pick(settings, info):
-    """The export step for the selected printer: the one picked for its host, else a guess from its model
-    (an AD5X whose printer preset says Kiln gets the Kiln step)."""
-    names = export_step_names(info.get("printer_model") or "")
+    """The export step for the selected printer: the one picked for its host unless it does nothing there, else
+    the Kiln step when the printer says it runs Kiln OS (not asked yet: when its preset's name says Kiln),
+    else its model's."""
+    names = export_step_names(info.get("printer_model") or "", info.get("printer") or "")
     picked = (settings.get(EXPORT_STEP_PICKS) or {}).get(info.get("print_host") or "")
-    if picked in names:
+    if picked in names and step_fits(picked, info):
         return picked
-    if "LaneTag Kiln export" in names and re.search(r"\bkiln\b", info.get("printer") or "", re.IGNORECASE):
-        return "LaneTag Kiln export"
-    return names[0]
+    kiln = info.get("kiln")
+    if kiln is None:
+        kiln = bool(re.search(r"\bkiln\b", info.get("printer") or "", re.IGNORECASE))
+    return KILN_STEP if kiln and KILN_STEP in names else names[0]
 
 
 def serialize_strings(values):
@@ -2563,11 +2582,10 @@ def process_presets(bundle):
 def process_step_rows(presets, info, step):
     """process_presets' rows with "status": "has" (a step that fits the printer), "other" (only steps that
     don't), "none"."""
-    model = info.get("printer_model") or ""
     rows = []
     for row in presets:
         ours = [name for name in row["steps"] if name in EXPORT_STEPS]
-        status = "has" if any(EXPORT_STEPS[name](model) for name in ours) else "other" if ours else "none"
+        status = "has" if any(step_fits(name, info) for name in ours) else "other" if ours else "none"
         rows.append({"name": row["name"], "status": status, "steps": ours})
     return rows
 
@@ -2607,6 +2625,52 @@ def add_step_to_process_file(path, step):
         with open(info_path, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(info)
     return True
+
+
+class KilnProbe:
+    """Asks the selected printer once in a while whether it runs Kiln OS, for the tab's export step. Only for
+    printers Kiln can run on. check() and known() run on the UI thread, the question itself on WORKER."""
+    FRESH = 600  # seconds an answer counts before the printer is asked again (its firmware can change)
+    RETRY = 120  # after no answer
+
+    def __init__(self):
+        self.hosts = {}  # print_host: [True / False / None (never answered), time to ask again]
+        self.asking = set()
+
+    def known(self, host):
+        """True / False as the printer answered last, None when it never did."""
+        return (self.hosts.get(host) or [None])[0]
+
+    def check(self, info, post, reply):
+        """Ask the printer when it's time to; reply(kiln) -> what to post when its answer is new. Returns True
+        while its first answer is on the way."""
+        host = info.get("print_host") or ""
+        if not host or not is_kiln_printer(info.get("printer_model"), info.get("printer")):
+            return False
+        entry = self.hosts.get(host)
+        if host not in self.asking and (entry is None or time.monotonic() >= entry[1]):
+            self.asking.add(host)
+
+            def job(worker):
+                before = self.known(host)
+                try:
+                    kiln = kiln_runs(Moonraker.find(export_hosts(host), 3))
+                    self.hosts[host] = [kiln, time.monotonic() + self.FRESH]
+                except Exception:  # off, asleep, another host type: the last answer stands
+                    kiln = before
+                    self.hosts[host] = [before, time.monotonic() + self.RETRY]
+                finally:
+                    self.asking.discard(host)
+                if kiln != before:
+                    try:
+                        post(reply(kiln))  # not returned: a worker reply ends the page's busy state
+                    except Exception:
+                        pass
+            WORKER.submit(job, post)
+        return entry is None
+
+
+KILN_PROBE = KilnProbe()
 
 
 class StepAutoAdd:
@@ -2788,7 +2852,7 @@ def export_step_state(settings, info):
     """The tab's export step fields: the warning, the step picked for this printer, the choices, auto-add."""
     step = export_step_pick(settings, info)
     return {"export_warning": export_step_warning(info, settings[EXPORT_KEY], step), "export_step": step,
-            "export_step_names": export_step_names(info.get("printer_model") or ""),
+            "export_step_names": export_step_names(info.get("printer_model") or "", info.get("printer") or ""),
             "export_step_auto": settings[EXPORT_STEP_AUTO], "m1d": info.get("m1d") or ""}
 # What a lane is on each printer, and whether the export window offers Auto PA (per head, before the print).
 EXPORT_LANE_WORDS = {"ad5x": "Slot"}
@@ -3322,7 +3386,9 @@ def export_print_options(path, moonraker, choices, review=None, title="", printe
         "on" if choices["timelapse"] else "off", auto_pa, note), answer
 
 
-# Kiln export (Kiln OS: Flashforge AD5X with the IFS, and KILN_AFC). Ported from the Kiln IFS Tool Map plugin
+# Kiln export (Kiln OS). kiln_export_target picks the way by what the printer has. This part: the Flashforge AD5X
+# with the IFS, and KILN_AFC. A Kiln printer without an IFS goes through the Klipper export's code below with
+# kiln_os set, which adds Kiln's own rules for LEVEL= and ADAPTIVE=. Ported from the Kiln IFS Tool Map plugin
 # (kiln-orca, GPLv3: Kiln OS / djvalic, AFC lanes and print options by DIEHARDave). Kiln needs nothing on the
 # printer for it: the file itself carries the map, as Kiln IFS Tool Map writes it:
 #   IFS_MAP_TOOL TOOL=<t> SLOT=<s>            Kiln's own IFS (T0-T3, or T0-T15 with a splitter: ifs.channel_count)
@@ -3367,6 +3433,53 @@ def kiln_target(moonraker):
     except RuntimeError:
         return None, []
     return ("kiln" if "ifs_materials" in objects and "zmod_color" not in objects else None), objects
+
+
+def kiln_runs(moonraker):
+    """True when the printer runs Kiln OS, False when it doesn't: Moonraker's /machine/kiln_os/info (Kiln v0.1.0
+    and later), else the IFS object of an older Kiln. Raises RuntimeError when the printer can't be asked."""
+    answer = moonraker._request("/machine/kiln_os/info", missing={})
+    info = answer.get("result") if isinstance(answer, dict) else None
+    return bool(isinstance(info, dict) and info.get("os_version")) or kiln_target(moonraker)[0] == "kiln"
+
+
+def kiln_export_target(moonraker):
+    """How a printer on Kiln OS takes the filament choice, by what it has and not by its model:
+    "kiln"     an IFS (AD5X): IFS_MAP_TOOL, or AFC's lanes when it runs AFC
+    "u1"       the U1's own tool map (print_task_config), as on its other firmwares
+    "klipper"  anything else: AFC's lanes, several heads (Creator 5), or one head (T1, V400)
+    None when it doesn't run Kiln OS. Returns (target, objects)."""
+    target, objects = kiln_target(moonraker)
+    if target or not objects or "zmod_color" in objects or not kiln_runs(moonraker):
+        return target, objects
+    if "print_task_config" in objects and map_target(moonraker) == "u1":
+        return "u1", objects
+    return "klipper", objects
+
+
+class ExportOnce:
+    """Keeps a second LaneTag step in the same process preset off a file the first one did (a Klipper and a Kiln
+    step both act on a T1 with Kiln: two windows, and heads moved twice). A new export writes a new file."""
+
+    def __init__(self):
+        self.last = None
+
+    @staticmethod
+    def _state(path):
+        stat = os.stat(path)
+        return os.path.normcase(os.path.abspath(path)), stat.st_size, stat.st_mtime_ns
+
+    def done_by_other(self, step, path):
+        return self.last is not None and self.last[0] != step and self.last[1] == self._state(path)
+
+    def done(self, step, path):
+        try:
+            self.last = (step, self._state(path))
+        except OSError:
+            self.last = None
+
+
+EXPORT_ONCE = ExportOnce()
 
 
 def kiln_config_list(lines, key):
@@ -4161,9 +4274,31 @@ def klipper_retool_problems(lines, moves, heads=None, shared=False):
     return problems
 
 
+START_TEMP = re.compile(r"\bT(\d+)_TEMP=(\S+)", re.IGNORECASE)
+
+
+def klipper_retool_start_temps(code, moves):
+    """The start macro's T<n>_TEMP= (Kiln OS on the Creator 5: each head's first-layer temperature, 0 for one the
+    file doesn't use) moved with the tools. moves: {old tool: new tool} for every tool the file uses. Two tools on
+    one head: the higher one. Anything but numbers is left alone (PRINT_START refuses it)."""
+    try:
+        old = {int(n): (float(value), value) for n, value in START_TEMP.findall(code)}
+    except ValueError:
+        return code
+    new = {n: "0" if n in moves else value for n, (_number, value) in old.items()}
+    landed = {}
+    for tool, head in moves.items():
+        if tool in old and (head not in landed or old[tool][0] > landed[head][0]):
+            landed[head] = old[tool]
+    new.update({head: value for head, (_number, value) in landed.items()})
+    for n, value in sorted(new.items()):
+        code = kiln_set_param(code, "T%d_TEMP" % n, value)
+    return code
+
+
 def klipper_retool(lines, moves, used=None):
     """Send each tool to another head (moves: {old tool: new tool}, a tool left out stays). Rewrites T<n>
-    commands, M104/M109 T<n>, TOOL=/T= parameters, EXTRUDER=/HEATER=extruder<n>, the per-filament
+    commands, M104/M109 T<n>, TOOL=/T= parameters, the start macro's T<n>_TEMP=, EXTRUDER=/HEATER=extruder<n>, the per-filament
     config lists (filament_map's values name the new head), the M1D's m1d_selected_extruder and its two part
     fans, so the file and its metadata agree. Comments are kept as they are. Check klipper_retool_problems first.
     used: the tools the file prints with, when its filament amounts don't show them all (the M1D's copy and
@@ -4235,6 +4370,9 @@ def klipper_retool(lines, moves, used=None):
         code = RETOOL_TEMP.sub(tool, code, count=1)
         code = RETOOL_PARAM.sub(tool, code)
         code = RETOOL_EXTRUDER.sub(extruder, code)
+        if KLIPPER_START_LINE.match(code) and START_TEMP.search(code):
+            tail = code[len(code.rstrip()):]
+            code = klipper_retool_start_temps(code.rstrip(), every) + tail
         out.append(code + sep + comment + end)
     return out
 
@@ -4472,17 +4610,20 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
     """The export window's job for a Kiln printer (export_job's shape) from kiln_printer's info, plus
     "info" (kept out of the window: the AFC names and maps the file's lines need)."""
     kiln = platform == "kiln"
+    reads = set() if kiln else klipper_start(lines, info["start_params"])
+    # Kiln's PRINT_START without an IFS takes LEVEL= and ADAPTIVE= by the same rules
+    ruled = kiln or bool(info.get("kiln_os") and "LEVEL" in reads)
     level, adaptive, frames = kiln_file_options(lines, KILN_START_LINE if kiln else KLIPPER_START_LINE)
     extras = info["extras"]
     unset = "bed_level" not in (choices or {})
     choices = export_choices(choices)
-    if not kiln:  # nothing chosen yet: what the file says; mesh area None leaves it to the printer
+    if not ruled:  # nothing chosen yet: what the file says; mesh area None leaves it to the printer
         if unset and level == 0:
             choices["bed_level"] = False
         if choices["adaptive"] is None and adaptive is not None:
             choices["adaptive"] = bool(adaptive)
     rule = None
-    if kiln:  # the boxes start as the file says, else as the printer does anyway (not the last choice): what
+    if ruled:  # the boxes start as the file says, else as the printer does anyway (not the last choice): what
         # PRINT_START does without LEVEL= is KILN_Z_MODE's mode, or mesh_every_print on a Kiln without modes
         mode = extras.get("z_mode")
         printer = int(mode == "mesh") if mode is not None else extras["mesh"]
@@ -4494,9 +4635,8 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
         show = {"bed_level": level != "none", "adaptive": level != "none"
                 and (adaptive is not None or extras["adaptive"] is not None)}
     else:  # start macros differ: only what this printer's macro reads, or a probe line in the file itself
-        reads = klipper_start(lines, info["start_params"])
         show = {"bed_level": "LEVEL" in reads or bool(klipper_mesh_lines(lines)), "adaptive": "ADAPTIVE" in reads,
-                "adaptive_printer": adaptive is None}
+                "adaptive_printer": adaptive is None and not ruled}
         if info.get("probe_present") is False:  # no Z probe attached: hide leveling and force it off
             show["bed_level"] = False
             show["adaptive"] = False
@@ -4524,7 +4664,7 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
                 own = next((lane for lane in lanes if lane["lane"] == row["tool"] + 1 and lane.get("loaded")), None)
                 row.update(lane=own["lane"] if own else None, note="Other heads can't reach this part",
                            warn=True, mismatch="area")
-    return add_backups({"title": title, "printer": moonraker.url, "printer_name": "Kiln" if kiln else "Klipper",
+    return add_backups({"title": title, "printer": moonraker.url, "printer_name": "Kiln" if kiln or info.get("kiln_os") else "Klipper",
             "lane_word": "Head" if info.get("heads") else "Lane" if info["afc"] or not kiln else "Slot",
             "auto_pa": False, "show": show, "no_probe": (not kiln) and info.get("probe_present") is False,
             "level_rule": rule, "level_note": ("Printer's Z mode: %s" % rule["z_mode"]) if rule and rule["z_mode"]
@@ -4573,9 +4713,10 @@ def kiln_map_lines(picks, tools, info):
 
 
 def kiln_export_options(path, moonraker, objects, choices, review=None, title="", on_mismatch="keep",
-                        use_afc="auto", platform="kiln"):
+                        use_afc="auto", platform="kiln", kiln_os=False):
     """Write the Kiln map and print options into the G-code at path; export_print_options' contract.
-    use_afc "never" maps to the IFS slots even when the printer runs AFC."""
+    use_afc "never" maps to the IFS slots even when the printer runs AFC. kiln_os: a "klipper" platform that
+    runs Kiln OS (kiln_export_target)."""
     if use_afc == "never":
         objects = [name for name in objects if name != "AFC" and not name.startswith("AFC_")]
     with open(path, "r", encoding="utf-8", errors="replace", newline="") as handle:
@@ -4586,7 +4727,9 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
         lines, problems = m1d_prepare(m1d_mesh_undo(lines))
         if problems:
             return False, "; ".join(problems), None
-    info = kiln_printer(moonraker, objects, platform)
+    def read_printer():
+        return dict(kiln_printer(moonraker, objects, platform), kiln_os=kiln_os)
+    info = read_printer()
     if info.get("shared_extruder") and not m1d_dual(lines) and any(IMEX_TEMP_NOTE in line for line in lines):
         return False, ("the file is sliced for two heads at once, but its start G-code never switches the "
                        "printer to copy or mirror mode: set up the printer preset on the LaneTag tab "
@@ -4607,8 +4750,7 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     saved_mesh = False  # never remembered: it is right only for the plate of the last scan
     if review is not None:
         def refresh():
-            job.update(kiln_job(moonraker, kiln_printer(moonraker, objects, platform), lines, title, choices,
-                                platform))
+            job.update(kiln_job(moonraker, read_printer(), lines, title, choices, platform))
             return {k: v for k, v in job.items() if k != "info"}
         action, data = review({k: v for k, v in job.items() if k != "info"}, refresh)
         if action == "cancel":
@@ -4655,7 +4797,7 @@ def kiln_export_options(path, moonraker, objects, choices, review=None, title=""
     if platform == "kiln":
         lines = kiln_apply_options(lines, level, timelapse, adaptive)
     else:
-        if level == 0:
+        if level == 0 or level == "" and not choices["bed_level"]:
             probes = set(klipper_mesh_lines(lines))
             lines = [line for i, line in enumerate(lines) if i not in probes]
         reads = klipper_start(lines, job["info"]["start_params"])
@@ -5422,7 +5564,7 @@ pressure advance</span></summary>
 
 <div class="sec">
 <h3>Export window and export step</h3>
-<p class="note">Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS; any other Klipper printer): at export, pick the
+<p class="note">Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; any printer with Kiln OS; any other Klipper printer): at export, pick the
 head or lane for each tool, bed leveling, timelapse and auto PA. Add the LaneTag export step to the print preset's
 Plugins list; its Config holds the step's own settings. <b>The U1 and Zmod windows need LaneTag for Klipper 0.9 or
 later on the printer</b>, which applies the choices when the print starts; the Kiln and Klipper windows need nothing there.</p>
@@ -8747,13 +8889,15 @@ if orca is not None:
                     settings = load_settings()
                     self._post(dict(export_step_state(settings, info), printer=printer_line(info),
                                     pa_key=printer_pa_key(settings, info)))
-                    STEP_AUTO_ADD.check(bundle, settings, info, self._post)
+                    if not self._ask_kiln(settings, info):
+                        STEP_AUTO_ADD.check(bundle, settings, info, self._post)
                 elif command in ("process_steps", "process_steps_add", "save_export_step", "save_export_step_auto"):
                     info = printer_info(bundle)
                     settings = load_settings()
                     note = ""
                     if command == "save_export_step":
-                        if message.get("value") in export_step_names(info.get("printer_model") or ""):
+                        if message.get("value") in export_step_names(info.get("printer_model") or "",
+                                                                     info.get("printer") or ""):
                             settings[EXPORT_STEP_PICKS][info.get("print_host") or ""] = message["value"]
                             save_settings(settings)
                     elif command == "save_export_step_auto":
@@ -8906,6 +9050,11 @@ if orca is not None:
             except Exception as error:
                 self._post({"error": str(error), "done": True})
 
+        def _ask_kiln(self, settings, info):
+            """Ask the printer whether it runs Kiln OS when it's time to. True while its first answer is awaited."""
+            return KILN_PROBE.check(info, self._post,
+                                    lambda kiln: export_step_state(settings, dict(info, kiln=kiln)))
+
         def _startup_pull(self, bundle, settings):
             """Auto Spoolman -> Orca, once per session, when the LaneTag page first loads at start."""
             global _startup_pull_done
@@ -8948,7 +9097,8 @@ if orca is not None:
                         AUTO_APPLY.host = info.get("print_host") or ""
                     settings = load_settings()
                     self._post(dict(export_step_state(settings, info), printer=printer_line(info)))
-                    STEP_AUTO_ADD.check(bundle, settings, info, self._post)
+                    if not self._ask_kiln(settings, info):  # the status poll adds the step once it answered
+                        STEP_AUTO_ADD.check(bundle, settings, info, self._post)
                 elif ctx.msg == "filament" and not WORKER.syncing:
                     settings = load_settings()
                     if settings[AUTO_KEY]:
@@ -8997,7 +9147,7 @@ if orca is not None:
             super()._post(reply)
 
     def run_export(ctx, printer, cfg=None):
-        """The export step for printer ("u1"; "zmod": Creator 5 or AD5X on Zmod; "kiln": AD5X on Kiln OS):
+        """The export step for printer ("u1"; "zmod": Creator 5 or AD5X on Zmod; "kiln": any printer on Kiln OS):
         the export window, then "; lanetag_*" lines (Kiln: its own map and print option lines). cfg: the
         step's config (export_step_config)."""
         cfg = cfg or export_step_config(None, KILN_STEP_DEFAULTS if printer in ("kiln", "klipper")
@@ -9006,10 +9156,10 @@ if orca is not None:
             return orca.ExecutionResult.success()
         try:
             settings = load_settings()
-            matches = {"u1": is_u1_printer, "zmod": is_zmod_printer, "kiln": is_kiln_printer,
-                       "klipper": lambda model: True}[printer]
+            matches = {"u1": is_u1_printer, "zmod": is_zmod_printer}.get(printer, lambda model: True)
             kept = "file unchanged"
-            if printer == "klipper":  # also with the window off or the printer offline: without this an M1D
+            step, kiln_os = printer, printer == "kiln"
+            if printer in ("klipper", "kiln"):  # also with the window off or the printer offline: without this an M1D
                 # copy or mirror file from OrcaSlicer stops at its first pressure advance line, and heads print uncooled
                 changed, problems = m1d_prepare_file(ctx.gcode_path)
                 if problems:
@@ -9038,13 +9188,15 @@ if orca is not None:
             if printer == "u1":
                 printer = "u1" if map_target(moonraker) == "u1" else None
             elif printer == "kiln":
-                printer, objects = kiln_target(moonraker)
+                printer, objects = kiln_export_target(moonraker)
             elif printer == "klipper":
                 printer, objects = klipper_target(moonraker)
             else:
                 printer = zmod_target(moonraker)
             if not printer:
                 return orca.ExecutionResult.success()
+            if EXPORT_ONCE.done_by_other(step, ctx.gcode_path):
+                return orca.ExecutionResult.success("LaneTag: another LaneTag export step did this file already")
             review = None
             ui = getattr(getattr(orca, "host", None), "ui", None)
             if settings[EXPORT_KEY] == "show" and ui is not None and hasattr(ui, "create_window") \
@@ -9065,10 +9217,13 @@ if orca is not None:
                            flags=re.IGNORECASE)
             choices_key = EXPORT_KLIPPER_CHOICES_KEY if printer == "klipper" else EXPORT_CHOICES_KEY
             if printer in ("kiln", "klipper"):
-                choices = settings[choices_key] or {"timelapse": settings[EXPORT_CHOICES_KEY]["timelapse"]}
+                choices = None if kiln_os else settings[choices_key] or {
+                    "timelapse": settings[EXPORT_CHOICES_KEY]["timelapse"]}
                 ok, text, answer = kiln_export_options(ctx.gcode_path, moonraker, objects,
                                                        choices, review, title,
-                                                       cfg["on_mismatch"], cfg["use_afc"], printer)
+                                                       cfg["on_mismatch"], cfg["use_afc"], printer, kiln_os)
+                if kiln_os and answer:  # its boxes start as the file and the printer are: nothing to remember
+                    answer["choices"] = settings[choices_key]
             else:
                 ok, text, answer = export_print_options(ctx.gcode_path, moonraker, settings[EXPORT_CHOICES_KEY],
                                                         review, title, printer, cfg["on_mismatch"])
@@ -9083,6 +9238,7 @@ if orca is not None:
             return orca.ExecutionResult.success("LaneTag: export step failed (%s), file unchanged" % error)
         if not ok:
             return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "LaneTag: " + text)
+        EXPORT_ONCE.done(step, ctx.gcode_path)
         return orca.ExecutionResult.success("LaneTag: " + text)
 
     class ExportStep(orca.slicing.SlicingPipelineCapabilityBase):
@@ -9101,7 +9257,8 @@ if orca is not None:
             return run_export(ctx, self.printer, export_step_config(raw, self.defaults))
 
     class KilnExport(ExportStep):
-        """Export step for Kiln OS (Flashforge AD5X): writes the map itself, as Kiln IFS Tool Map does."""
+        """Export step for any printer on Kiln OS (kiln_export_target): writes the map itself, as Kiln IFS Tool
+        Map does; on the U1 it writes the U1 step's lines."""
         printer = "kiln"
         defaults = KILN_STEP_DEFAULTS
 

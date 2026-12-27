@@ -14,7 +14,7 @@ A plugin for OrcaSlicer and SovolSlicer (Sovol's OrcaSlicer fork), for Moonraker
 - **Sync and Map to Filament List:** maps what is loaded on the printer to the filaments already in your plate, keeping the plate's colors, and gives each slot *your* preset for the spool in its lane.
 - **Sync Filament List from Printer:** the simplest sync, like the AMS Sync button. It replaces the filament list with the printer's lanes, selecting *your* filament preset for each. It uses the spool loaded in the lane, not just its material, so a spool of Sunlu HS PLA+ 2.0 gets your tuned "Sunlu HS PLA+ 2.0" preset instead of Generic PLA.
 - **Create missing presets:** for Spoolman filaments OrcaSlicer has no preset for, it creates template presets you can tune. Each one is named "LT-" plus the vendor and product line, for example "LT-Jayo PLA", inherits the closest built-in preset, and takes its temperatures and density from Spoolman.
-- **Export windows:** at export, pick the lane or head for each tool, bed leveling and timelapse, for the Snapmaker U1, the Flashforge Creator 5 and AD5X on Zmod, the AD5X on Kiln OS, and any other Klipper printer (FLSUN T1, Voron, …). **The U1 and Zmod windows need [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer**, which applies the choices when the print starts. The Kiln and Klipper windows need nothing on the printer.
+- **Export windows:** at export, pick the lane or head for each tool, bed leveling and timelapse, for the Snapmaker U1, the Flashforge Creator 5 and AD5X on Zmod, any printer on Kiln OS, and any other Klipper printer (FLSUN T1, Voron, …). **The U1 and Zmod windows need [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer**, which applies the choices when the print starts. The Kiln and Klipper windows need nothing on the printer.
 - **Sovol M1D on its stock firmware:** print from regular OrcaSlicer on all seven heads, with the M1D's **copy** and **mirror** modes. Nothing has to be installed on the printer for that. See [Sovol M1D](#sovol-m1d-stock-firmware).
 - **Filament ids for Spoolman:** writes each Spoolman filament's `orca_filament_id`, so the printer's `lane_data` carries a `filament_id` that OrcaSlicer's own sync understands.
 
@@ -129,9 +129,9 @@ Tick **Auto apply** under Sync Filament List from Printer on the **LaneTag** tab
 
 Auto apply is off by default.
 
-## Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; AD5X with Kiln OS; any Klipper printer)
+## Export window (Snapmaker U1; Creator 5 and AD5X with Zmod; any printer with Kiln OS; any Klipper printer)
 
-Turn it on once per print (process) preset you use on the printer: OrcaSlicer runs an export step only when the process preset's **Plugins** list has it. Add **LaneTag U1 export** for the Snapmaker U1, **LaneTag Zmod export** for the Flashforge Creator 5 or AD5X with Zmod, **LaneTag Kiln export** for the AD5X with Kiln OS (see [Kiln OS](#kiln-os-ad5x) below), or **LaneTag Klipper export** for any other Klipper printer (see [Any other Klipper printer](#any-other-klipper-printer) below), the same way as Kiln IFS Tool Map, and save the preset (a system preset becomes a user preset).
+Turn it on once per print (process) preset you use on the printer: OrcaSlicer runs an export step only when the process preset's **Plugins** list has it. Add **LaneTag U1 export** for the Snapmaker U1, **LaneTag Zmod export** for the Flashforge Creator 5 or AD5X with Zmod, **LaneTag Kiln export** for a printer with Kiln OS (see [Kiln OS](#kiln-os) below), or **LaneTag Klipper export** for any other Klipper printer (see [Any other Klipper printer](#any-other-klipper-printer) below), the same way as Kiln IFS Tool Map, and save the preset (a system preset becomes a user preset).
 
 Then, when you export or send G-code for that printer (printer model "U1", "Creator 5" or "AD5X"), a window opens:
 
@@ -157,7 +157,7 @@ Left: the Creator 5 window; the Snapmaker U1's looks the same. Right: the AD5X w
 ; lanetag_auto_pa = missing
 ```
 
-**These lines need [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer**: it applies them when the print starts (U1: at `SDCARD_PRINT_FILE`; Zmod: at `_ZSDCARD_PRINT_FILE`). Without it, or with an older version, the printer ignores them, and the window and the export result say so. The Kiln export (below) writes Kiln's own commands instead and needs nothing on the printer. **Skip** exports the file unchanged; **Cancel** stops the export. The window remembers your last choices. With **Don't show this window again** it writes the automatic heads and your last choices without asking. **Export window** on the **LaneTag** tab turns the window back on, or the whole step off. Other printers are left alone and the plugin makes no network call for them.
+**These lines need [LaneTag for Klipper](https://github.com/DIEHARDave/lanetag-klipper) 0.9 or later on the printer**: it applies them when the print starts (U1: at `SDCARD_PRINT_FILE`; Zmod: at `_ZSDCARD_PRINT_FILE`). Without it, or with an older version, the printer ignores them, and the window and the export result say so. The Kiln export (below) writes Kiln's own commands instead and needs nothing on the printer. **Skip** exports the file unchanged; **Cancel** stops the export. The window remembers your last choices. With **Don't show this window again** it writes the automatic heads and your last choices without asking. **Export window** on the **LaneTag** tab turns the window back on, or the whole step off. Each step leaves other printers' files alone. For printers Kiln OS can run on, the **LaneTag** tab also asks the selected printer now and then whether it runs Kiln, to pick the right step.
 
 ### Step settings
 
@@ -195,9 +195,25 @@ Zmod checks a G-code file's `; MD5:` line when the print starts. It warns about 
 
 Without this plugin, both host types still print: LaneTag for Klipper's `pa_auto_calibrate: missing` alone skips Zmod's Auto PA for spools with a stored value.
 
-### Kiln OS (AD5X)
+### Kiln OS
 
-**LaneTag Kiln export** is the same window for an AD5X running [Kiln OS](https://github.com/djvalic/kiln-os). It is built from the Kiln IFS Tool Map step ([kiln-orca](https://github.com/djvalic/kiln-orca), GPL-3.0, by djvalic). Use one of the two on a preset, not both. Kiln reads no `lanetag_*` lines, so this step writes Kiln's own G-code instead:
+**LaneTag Kiln export** is the same window for any printer running [Kiln OS](https://github.com/djvalic/kiln-os). It asks the printer whether it runs Kiln (`/machine/kiln_os/info`; an older Kiln is found by its IFS) and what it has, so the name of the printer preset doesn't matter:
+
+| Printer on Kiln OS | What the step does |
+|---|---|
+| An IFS: Flashforge AD5X | Maps tools to IFS slots, or to AFC's lanes with KILN_AFC (details below) |
+| The U1's own tool map: Snapmaker U1 | The same as **LaneTag U1 export**, so its choices need LaneTag for Klipper on the printer |
+| Several heads: Flashforge Creator 5 | Moves the file's tools onto the heads you pick, as [LaneTag Klipper export](#any-other-klipper-printer) does, with the start line's `T0_TEMP=` to `T3_TEMP=` |
+| One head: FLSUN T1 and V400 | Nothing to map: checks the loaded spool against the file |
+| AFC without an IFS | Maps tools to AFC's lanes |
+
+**Bed leveling**, **Mesh area** and **Timelapse** work as below on all of them except the U1; the first two show only when the printer's `PRINT_START` reads `LEVEL=` and `ADAPTIVE=`. An existing preset with **LaneTag Klipper export** goes on working on a Kiln printer without an IFS. With both steps in one preset, the first one does the file and the other leaves it.
+
+*Status: used on the AD5X. On the T1 the step has read a real printer and written test files, not printed yet. The Creator 5, U1 and V400 are tested with stand-ins for the printer only. There is no Kiln OS for the Sovol M1D: on its stock firmware use LaneTag Klipper export.*
+
+#### With an IFS (AD5X)
+
+The step is built from the Kiln IFS Tool Map step ([kiln-orca](https://github.com/djvalic/kiln-orca), GPL-3.0, by djvalic). Use one of the two on a preset, not both. Kiln reads no `lanetag_*` lines, so this step writes Kiln's own G-code instead:
 
 - the tool map at the top of the file: `IFS_MAP_TOOL TOOL=<tool> SLOT=<slot>` per tool. One IFS has slots 1-4; two to four IFS units through a splitter have up to 16 (Kiln OS v1.3.0-rc7 and later report `channel_count`; an older Kiln OS counts as 4). With [KILN_AFC](https://github.com/DIEHARDave/KILN_AFC) installed the rows pick AFC lanes, and each tool gets `SET_MAP LANE=<lane> MAP=T<tool>` (`AFC_ADD_MAPPING` when AFC's multiple tool mapping is on). Two tools on one lane need multiple tool mapping; the step says so and changes nothing. A tool added with `AFC_ADD_MAPPING` stays in AFC: AFC saves it, so the extra tool is still there after the print and a restart, until `AFC_REMOVE_MAPPING MAPPING=T5` (for T5) takes it out.
 - **Bed leveling** and **Mesh area** (full bed or adaptive) as `LEVEL=` and `ADAPTIVE=` on the `PRINT_START` line. Both start as the file's own `LEVEL=` / `ADAPTIVE=`, else as what the printer does anyway: Kiln's Z mode (`KILN_Z_MODE`, shown next to the box; only `mesh` meshes), or `mesh_every_print` on a Kiln without Z modes, and `adaptive_mesh`. Left as they start, they change nothing. Changed, they write `LEVEL=` / `ADAPTIVE=`, or take the file's out when your choice is what the printer does anyway, so the Z mode decides (`LEVEL=0` would probe the bed centre even in mode `none`). On Kiln, the last choice isn't carried over. A file with no `PRINT_START` line hides both.
@@ -207,7 +223,7 @@ Tools beyond the IFS's slots (T4 and up on one IFS) are moved onto free ones, as
 
 ### Any other Klipper printer
 
-**LaneTag Klipper export** is for Klipper printers the other steps don't cover: the FLSUN T1, a Voron, a RatRig and so on. It runs for any printer model, and leaves a printer alone when it runs Zmod, Kiln OS or the U1's firmware, which have their own steps. Like the Kiln step, it writes plain Klipper commands into the file, so the printer needs nothing extra:
+**LaneTag Klipper export** is for Klipper printers the other steps don't cover: the FLSUN T1, a Voron, a RatRig and so on. It runs for any printer model, and leaves a printer alone when it runs Zmod or the U1's firmware, or Kiln OS with an IFS, which have their own steps. Like the Kiln step, it writes plain Klipper commands into the file, so the printer needs nothing extra:
 
 - **AFC lanes** (AFC-Klipper-Add-On, DeltaKit AFC): the window picks a lane for each tool and the file gets `SET_MAP LANE=<lane> MAP=T<tool>` (`AFC_ADD_MAPPING` for a tool AFC doesn't have yet, which needs AFC's multiple tool mapping).
 - **Several toolheads** (a toolchanger or IDEX printer, for example the Sovol M1D; Klipper objects `extruder`, `extruder1`, `extruder2`…, no AFC): each head holds its own filament, so the window lists the heads (Head T0, Head T1…) with the spool `lane_data` gives for each (lane 0 = T0, as LaneTag for Klipper writes it) and picks a head for each tool. The file's tools then move onto those heads: `T<n>` commands, `M104`/`M109 … T<n>`, `TOOL=` and `T=` parameters, `EXTRUDER=`/`HEATER=extruder<n>`, and the per-filament config lists, so the file's metadata matches. Two tools may print from one head. A Sovol M1D without `lane_data`, or for a head it doesn't list, uses the printer's own data: its filament sensors tell which heads hold filament, and the type and color come from the list set on its screen (read only, from the screen's service on port 8888, as SovolSlicer's sync does). T1-T6 with filament say "in feeder": their sensors sit in the feeder, which pulls in only the first 10 cm by itself, so the window can't tell whether the filament has reached the head. **Load filament** on the printer's screen takes it there. When a head's filament isn't known, the window says "spool not known" and you can still pick it. When no head's filament is known and the window doesn't show, the file is left as sliced. A head that can't reach a tool's moves is refused: the step reads each head's printable area from the file (`extruder_printable_area`; on the Sovol M1D the fixed head T0 reaches X 0-300, the docked heads X 60-360) and the window marks the pick. Sovol M1D files from SovolSlicer: `m1d_selected_extruder` and `filament_map` follow the move, and files with mixed filaments (`M1D_MIX_COMPONENTS`) are never remapped. In a copy or mirror file only the right head can be changed, see [Sovol M1D copy and mirror](#sovol-m1d-copy-and-mirror). *Experimental: written before we had a multi-head printer to test on, and tool-change macros that name the tool some other way are not changed.*
