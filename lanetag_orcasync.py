@@ -4580,8 +4580,9 @@ def kiln_extras(moonraker, objects):
     "z_mode": KILN_Z_MODE's mode (mesh, auto, stock or none; None on a Kiln without it),
     "timelapse": None without the timelapse plugin, else {"enabled": Moonraker's timelapse "enabled" setting,
     "mode": "layermacro" or "hyperlapse"}}. The plugin is found by /machine/timelapse/settings, not by the
-    TIMELAPSE_TAKE_FRAME macro: Kiln's zmod-compat defines an empty one."""
-    extras = {"mesh": None, "adaptive": None, "z_mode": None, "timelapse": None}
+    TIMELAPSE_TAKE_FRAME macro: Kiln's zmod-compat defines an empty one. "timelapse_missing": Moonraker answered
+    that it has no such page, so the plugin is not installed (not just a failed request)."""
+    extras = {"mesh": None, "adaptive": None, "z_mode": None, "timelapse": None, "timelapse_missing": False}
     if "gcode_macro KILN_Z_MODE" in objects:
         try:
             mode = str((moonraker.query("gcode_macro KILN_Z_MODE").get("gcode_macro KILN_Z_MODE") or {})
@@ -4597,9 +4598,10 @@ def kiln_extras(moonraker, objects):
         except (RuntimeError, TypeError, ValueError):
             pass
     try:
-        settings = moonraker._request("/machine/timelapse/settings").get("result")
+        answer = moonraker._request("/machine/timelapse/settings", missing={"missing": True})
+        settings, extras["timelapse_missing"] = answer.get("result"), bool(answer.get("missing"))
     except RuntimeError:
-        settings = None  # no timelapse plugin
+        settings = None
     if isinstance(settings, dict):
         extras["timelapse"] = {"enabled": bool(settings.get("enabled")),
                                "mode": str(settings.get("mode") or "layermacro").lower()}
@@ -4671,7 +4673,10 @@ def kiln_job(moonraker, info, lines, title, choices, platform="kiln"):
             else "",
             "timelapse_off": timelapse.get("enabled") is False, "timelapse_start": bool(frames),
             "timelapse_note": "hyperlapse mode: frames on a timer, layer frames ignored"
-            if timelapse.get("mode") == "hyperlapse" else "", "thumbnail": gcode_thumbnail(lines),
+            if timelapse.get("mode") == "hyperlapse" else "",
+            # Kiln has timelapse as a plugin: say what is missing there instead of hiding the box
+            "timelapse_missing": bool((kiln or info.get("kiln_os")) and extras.get("timelapse_missing")),
+            "thumbnail": gcode_thumbnail(lines),
             "tools": tools, "lanes": lanes, "choices": choices, "dual": dual if rows else None,
             "print_setup": True, "info": info}, backup_info(moonraker) if info["afc"] else None)
 
@@ -5144,8 +5149,9 @@ function render(){
     ' Backups apply to this print only: the printer clears them when it ends.':''):
    'Pick a '+word().toLowerCase()+' for every tool first.';}
  const sh=job.show||{};$('auto_pa_opt').hidden=job.auto_pa===false;
- $('bed_level_opt').hidden=sh.bed_level===false;$('bed_level_note').textContent=job.level_note||'';$('timelapse_opt').hidden=sh.timelapse===false;
- $('timelapse_note').textContent=job.timelapse_note||'';
+ $('bed_level_opt').hidden=sh.bed_level===false;$('bed_level_note').textContent=job.level_note||'';$('timelapse_opt').hidden=sh.timelapse===false&&!job.timelapse_missing;
+ $('timelapse_note').textContent=job.timelapse_missing?"Not on this printer: install Kiln's Timelapse plugin":job.timelapse_note||'';
+ if(job.timelapse_missing){$('timelapse').checked=false;$('timelapse').disabled=true;}
  $('adaptive_opt').hidden=!sh.adaptive||(sh.bed_level!==false&&!$('bed_level').checked);
  $('m1d_mesh_opt').hidden=!sh.m1d_mesh;
  $('m1d_mesh_note').textContent=sh.m1d_mesh&&$('m1d_mesh').value==='saved'?

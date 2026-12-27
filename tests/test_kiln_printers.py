@@ -28,6 +28,7 @@ def gcode(start=START, grams="4.20, 1.30, 0.00, 0.00", more=""):
 class Printer:
     """A Moonraker on Kiln OS (or not). kind: ad5x, c5, t1, u1."""
     url = "http://10.0.1.50:7125"
+    timelapse = False  # the plugin: True installed, False not (HTTP 404), None no answer
 
     def __init__(self, kind, kiln=True, z_mode=None, macro=MACRO, mesh=1, zmod=False):
         self.kind, self.kiln, self.z_mode, self.macro, self.mesh = kind, kiln, z_mode, macro, mesh
@@ -43,6 +44,13 @@ class Printer:
         if path == "/machine/kiln_os/info":
             if self.kiln:
                 return {"result": {"os_version": "v1.3.1", "device": {"id": self.kind}}}
+            if missing is not None:
+                return missing
+        if path == "/machine/timelapse/settings":
+            if self.timelapse is None:
+                raise RuntimeError("Cannot reach Moonraker")
+            if self.timelapse:
+                return {"result": {"enabled": True, "mode": "layermacro"}}
             if missing is not None:
                 return missing
         if path == "/printer/objects/list":
@@ -136,6 +144,25 @@ class FileTest(TempFile):
         _ok, _note, body = self.export(Printer("t1", z_mode="none"), text, self.boxes(bed_level=False))
         self.assertIn("PRINT_START BED=60 EXTRUDER=220\n", body)
         self.assertNotIn("BED_MESH_CALIBRATE", body)
+
+    def test_timelapse_on_every_kiln_printer(self):
+        for kind in ("t1", "c5", "ad5x"):
+            printer = Printer(kind)
+            printer.timelapse = True
+            _ok, _note, body = self.export(printer, gcode(), self.boxes(timelapse=True), "keep")
+            self.assertTrue(self.job["show"]["timelapse"], kind)
+            self.assertFalse(self.job["timelapse_missing"], kind)
+            if kind != "ad5x":  # no slots here, so its file is not written
+                self.assertEqual(body.count(";LAYER_CHANGE\nTIMELAPSE_TAKE_FRAME\n"), 2, kind)
+
+    def test_timelapse_plugin_missing(self):
+        for kind in ("t1", "c5", "ad5x"):
+            for answer, said in ((False, True), (None, False)):  # no answer is not "not installed"
+                printer = Printer(kind)
+                printer.timelapse = answer
+                _ok, _note, body = self.export(printer, gcode(), self.boxes(timelapse=True), "keep")
+                self.assertEqual((self.job["show"]["timelapse"], self.job["timelapse_missing"]), (False, said), kind)
+                self.assertNotIn("TIMELAPSE_TAKE_FRAME", body)
 
     def test_start_macro_without_level(self):
         text = gcode("PRINT_START", "4.20")
