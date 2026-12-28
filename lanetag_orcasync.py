@@ -3857,8 +3857,10 @@ def kiln_printer(moonraker, objects, platform="kiln"):
             want = {}
             for obj in objects:
                 kind, _, name = obj.partition(" ")
-                if name in names and kind.startswith("AFC_"):
-                    want.setdefault(name, obj)
+                # A unit can share its first lane's name (Elegoo CANVAS: AFC_canvas CANVAS_1 next to
+                # AFC_lane CANVAS_1), so the lane object wins, whichever is listed first
+                if name in names and kind.startswith("AFC_") and (kind == "AFC_lane" or name not in want):
+                    want[name] = obj
             status = moonraker.query(*want.values()) if want else {}
             for n, name in enumerate(names, 1):
                 ln = status.get(want.get(name, ""), {}) or {}

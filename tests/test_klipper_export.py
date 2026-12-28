@@ -224,6 +224,16 @@ class KlipperExportTest(unittest.TestCase):
         self.assertEqual(seen[0]["show"], {"bed_level": False, "adaptive": False, "adaptive_printer": True,
                                            "timelapse": True})
 
+    def test_afc_unit_named_like_its_first_lane(self):
+        """Elegoo CANVAS: the unit and its first lane share a name (issue #1), listed in either order."""
+        for unit_first in (True, False):
+            moonraker = KlipperMoonraker(afc=True)
+            at = moonraker.objects.index("AFC_lane lane1") + (0 if unit_first else 1)
+            moonraker.objects.insert(at, "AFC_canvas lane1")
+            lanes = osp.kiln_printer(moonraker, moonraker.objects, "klipper")["lanes"]
+            self.assertEqual([(ln["name"], ln["loaded"], ln["material"], ln["spool"]) for ln in lanes],
+                             [("lane1", True, "PETG", 8), ("lane2", True, "PLA", 7)])
+
     def test_afc_lanes_without_ifs_lines(self):
         ok, text, _ = self.export(KlipperMoonraker(afc=True))
         self.assertTrue(ok, text)
